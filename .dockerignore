@@ -1,0 +1,12 @@
+**
+!autoload.php
+!bootstrap.php
+!composer.json
+!functions.php
+!README.md
+!SENSOR.md
+!src/**/*.php
+!bin/ember-php
+!ext/config.m4
+!ext/ember.c
+!ext/php_ember.h

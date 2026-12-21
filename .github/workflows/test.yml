@@ -1,0 +1,53 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(github.event_name == 'pull_request' && '["8.3"]' || '["8.1","8.2","8.3","8.4"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make test PHP_IMAGE=php:${{ matrix.php }}-apache
+
+  sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(github.event_name == 'pull_request' && '["8.3"]' || '["7.4","8.0","8.1","8.2","8.3","8.4","8.5"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: sodium, curl, openssl, mbstring, ctype, ffi
+          tools: composer:v2
+          coverage: none
+      - run: make test-sdk
+      - name: Test scheduled worker with phpseclib
+        if: contains(fromJSON('["8.2","8.3","8.4"]'), matrix.php)
+        run: |
+          mkdir -p data/pure
+          composer --working-dir=data/pure require --no-interaction --no-plugins --no-scripts 'phpseclib/phpseclib:^3.0.49'
+          make test-pure PURE_AUTOLOAD="$PWD/data/pure/vendor/autoload.php"
+      - name: Test scheduled worker with OpenSSL and compare native vectors
+        if: matrix.php == '8.5'
+        run: |
+          make test-pure
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          make bench-php BENCH_MODES=parity

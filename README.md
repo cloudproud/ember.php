@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.4.0
+composer require cloudproud/ember.php
 ```
 
 ## Pure PHP delivery
@@ -103,11 +103,15 @@ Do not start a second client. `Ember\Client::current()` returns the active clien
 ## Native standalone delivery
 
 Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linux x86-64 with glibc, use the
-native library from the same GitHub release as the Composer package:
+native library pinned by the installed Composer package. For SDK 0.4.0 and earlier, use the library and checksums
+on the matching [PHP release](https://github.com/cloudproud/ember.php/releases) instead.
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.4.0/libember_native-linux-amd64.so
-sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
+sdk=vendor/cloudproud/ember.php
+base="https://github.com/cloudproud/ember.runtime/releases/download/$(cat "$sdk/runtime.version")"
+curl -fsSLO "$base/libember_native-linux-amd64.so" &&
+  grep '  libember_native-linux-amd64.so$' "$sdk/runtime.sha256" | sha256sum -c - &&
+  sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
 Store the connection key outside the document root, readable only by the service account. Set these values in
@@ -148,3 +152,14 @@ try {
 
 End spans before request shutdown. With `open-telemetry/sdk` installed, use
 `new Ember\OpenTelemetry\SpanExporter(Ember\Client::current())` in a span processor and flush before shutdown.
+
+## Building and testing
+
+The [extension](SENSOR.md) and Composer SDK share this repository. `make build PHP_IMAGE=php:8.3-apache`
+produces the extension and matching native sender in `data/php/php-8.3-apache/`. Docker with BuildKit
+and GNU Make are required. The build downloads and checks the public runtime pinned by `runtime.version`
+and `runtime.sha256`. Only `make runtime-update VERSION=vX.Y.Z` changes the pins.
+
+Run `make test` for one image and `make test-all` for PHP 8.1–8.4 plus the SDK and standalone worker.
+Before PHP 8.5, set `PURE_AUTOLOAD` to a Composer autoloader providing phpseclib 3 for worker tests.
+`make release` packages the SDK, extension bundles, runtime pins and checksums.

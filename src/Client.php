@@ -59,6 +59,8 @@ final class Client
     private $socket;
     /** @var NativeSender|null standalone transport; never fall back to the socket if it fails */
     private $native;
+    /** @var bool an explicit PHP queue never falls through to another transport */
+    private $pure = false;
     /** @var array<string,Tracer> */
     private $tracers = [];
     /** @var string|null the encoded Resource */
@@ -68,9 +70,25 @@ final class Client
     {
         $this->config = $config ?? Config::fromIni();
         $this->extension = \extension_loaded('ember');
-        if (!$this->extension && ($this->config->keyFile !== '' || $this->config->node !== '')) {
-            $this->native = new NativeSender($this->config);
+        if (!$this->extension) {
+            if ($this->config->keyFile !== '' || $this->config->node !== '') {
+                $this->native = new NativeSender($this->config);
+            } else {
+                $this->pure = $this->config->phpQueue !== '' || $this->config->phpQueueKey !== '';
+            }
         }
+    }
+
+    /** The selected transport, not a delivery acknowledgement or a health check. */
+    public function backend(): string
+    {
+        if (!$this->config->enabled) {
+            return 'disabled';
+        }
+        if ($this->extension) {
+            return 'extension';
+        }
+        return $this->native ? 'native' : ($this->pure ? 'php' : 'agent');
     }
 
     /** The client of the request in progress: the last one started. */
@@ -222,80 +240,12 @@ final class Client
     {
         if (!$this->extension && $this->started && !$this->finished && $id > 0) {
             $this->guard(function () use ($id, $server) {
-                $server = self::serverAddress($server);
+                $server = Pure\Server::normalize($server);
                 if ($server !== null) {
                     $this->signal(self::SIGNAL_DATABASE_CONNECTION, $id, $server);
                 }
             });
         }
-    }
-
-    /**
-     * The canonical server address of $address (`HOST:PORT` or `unix:PATH`), as the extension writes it: a lower-case
-     * name without trailing dot, an IPv4 address (also for an IPv4-mapped IPv6 one) or a bracketed RFC 5952 IPv6
-     * address, and a port 1 to 65535; or an absolute path. Null when it is none, or longer than 512 bytes.
-     */
-    private static function serverAddress(string $address): ?string
-    {
-        if (\strncmp($address, 'unix:', 5) === 0) {
-            return \strlen($address) > 5 && $address[5] === '/' && \strpos($address, "\0") === false
-                && \strlen($address) <= 512 ? $address : null;
-        }
-        $colon = \strrpos($address, ':');
-        if ($colon === false || !\preg_match('/^[0-9]{1,5}$/D', \substr($address, $colon + 1))) {
-            return null;
-        }
-        $port = (int) \substr($address, $colon + 1);
-        $host = \substr($address, 0, $colon);
-        if ($port < 1 || $port > 65535 || $host === '') {
-            return null;
-        }
-        $bracketed = $host[0] === '[' && \substr($host, -1) === ']';
-        $ip = $bracketed ? \substr($host, 1, -1) : $host;
-        $packed = \filter_var($ip, \FILTER_VALIDATE_IP) !== false ? \inet_pton($ip) : false;
-        if ($bracketed !== ($packed !== false && \strlen($packed) === 16)) {
-            return null; // brackets hold an IPv6 address, which needs them
-        }
-        if ($packed !== false && \strlen($packed) === 16
-            && \strncmp($packed, \str_repeat("\0", 10) . "\xff\xff", 12) === 0) {
-            $packed = \substr($packed, 12);
-        }
-        if ($packed !== false && \strlen($packed) === 4) {
-            $host = \implode('.', \unpack('C4', $packed));
-        } elseif ($packed !== false) {
-            $host = '[' . self::ipv6($packed) . ']';
-        } else {
-            $host = \strtolower($host);
-            if (\substr($host, -1) === '.') {
-                $host = \substr($host, 0, -1);
-            }
-            if (\strlen($host) > 253 || !\preg_match('/^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/D', $host)) {
-                return null;
-            }
-        }
-        $address = $host . ':' . $port;
-        return \strlen($address) <= 512 ? $address : null;
-    }
-
-    /** RFC 5952 text of a 16-byte IPv6 address (Go netip.Addr.String). */
-    private static function ipv6(string $packed): string
-    {
-        $groups = \array_values(\unpack('n8', $packed));
-        $start = $end = 0;
-        for ($i = 0; $i < 8; $i++) {
-            $j = $i;
-            while ($j < 8 && $groups[$j] === 0) {
-                $j++;
-            }
-            if ($j - $i >= 2 && $j - $i > $end - $start) {
-                [$start, $end] = [$i, $j];
-            }
-        }
-        $hex = \array_map('dechex', $groups);
-        if ($end > $start) {
-            return \implode(':', \array_slice($hex, 0, $start)) . '::' . \implode(':', \array_slice($hex, $end));
-        }
-        return \implode(':', $hex);
     }
 
     /** The tracer of an instrumentation scope; one per name and version. */
@@ -372,6 +322,10 @@ final class Client
 
     private function signal(int $signal, int $connection = 0, string $server = ''): void
     {
+        // Every PHP queue item carries its own request key. There is no cross-request state to signal.
+        if ($this->pure && $signal !== self::SIGNAL_DATABASE_CONNECTION) {
+            return;
+        }
         $this->send("\x01" . Pb::bytes(3, Pb::uint(1, $signal) . Pb::str(2, (string) $this->request)
             . Pb::uint(3, $connection) . Pb::str(4, $server)));
     }
@@ -379,7 +333,17 @@ final class Client
     /** One non-blocking submission; false when it was dropped. */
     private function send(string $submission): bool
     {
-        $sent = $this->native ? $this->native->push($submission) : $this->datagram($submission);
+        if ($this->pure) {
+            try {
+                $sent = \PHP_VERSION_ID >= 80200 && \PHP_INT_SIZE === 8 && \extension_loaded('sodium')
+                    && Pure\Queue::push($this->config->phpQueue, $this->config->phpQueueKey,
+                        $submission, (string) $this->request);
+            } catch (\Throwable $e) {
+                $sent = false;
+            }
+        } else {
+            $sent = $this->native ? $this->native->push($submission) : $this->datagram($submission);
+        }
         $sent ? self::$sent++ : self::$dropped++;
         return $sent;
     }

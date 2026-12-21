@@ -7,10 +7,17 @@
         "php": ">=7.4"
     },
     "suggest": {
+        "ext-sodium": "for the pure PHP queue and worker (64-bit PHP 8.2+)",
+        "ext-openssl": "for the pure PHP worker",
+        "ext-ctype": "for the pure PHP worker",
+        "ext-mbstring": "for the pure PHP worker",
+        "ext-curl": "for the pure PHP worker",
+        "phpseclib/phpseclib": "use ^3.0.49 for RSA-OAEP SHA-256 on PHP 8.2–8.4 workers",
         "ext-ffi": "for standalone delivery with libember_native.so when the Ember extension is absent",
         "ext-mysqli": "for Ember\\Mysqli, which signals database connections",
         "open-telemetry/sdk": "for Ember\\OpenTelemetry\\SpanExporter, which exports its spans to Ember"
     },
+    "bin": ["bin/ember-php"],
     "autoload": {
         "psr-4": {
             "Ember\\": "src/"

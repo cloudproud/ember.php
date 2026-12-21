@@ -5,11 +5,12 @@ library or the Ember extension. If `ember.so` is loaded, it handles request capt
 
 ## Install
 
-From a Composer project with SSH read access to this private repository:
+From your service's Composer project, register the public Git repository and install the SDK.
+The package is not on Packagist. You need Git and Composer, but no GitHub account or SSH key.
 
 ```sh
-composer config repositories.ember git git@github.com:cloudproud/ember.php.git
-composer require cloudproud/ember.php:^0.1
+composer config repositories.ember git https://github.com/cloudproud/ember.php.git
+composer require cloudproud/ember.php:0.1.0
 ```
 
 ## Capture requests
@@ -34,7 +35,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-gh release download v0.1.0 -R cloudproud/ember.php -p libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.1.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 

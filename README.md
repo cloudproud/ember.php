@@ -64,6 +64,11 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    For a local health check, `Ember\Pure\Worker::lastSuccess($dir)` reads the last acknowledgement
    without credentials or network access. It returns `null` if unknown, busy or unavailable.
 
+   To reach Ember at a different edge API URL than the connection key's, append it to both commands
+   (`... shop https://edge.example.com`) or pass `apiUrl:` to `Ember\Pure\Worker`. It must be an absolute
+   `https` URL (plain `http` only on loopback unless `EMBER_ALLOW_INSECURE_HTTP=1`); an invalid one stops
+   the worker. Empty uses the key's URL.
+
 `$client->backend()` reports the selected transport. `Client::stats()['sent']` counts local acceptance,
 not delivery. Each HTTP event, span export or database binding is encrypted locally with a sodium sealed box.
 Requests never wait on enrollment, network delivery or a lock. Local filesystem operations still cost time:
@@ -113,6 +118,10 @@ ember.node=shop
 ember.key_file=/etc/ember/shop.key
 ember.native_library=/opt/ember/libember_native.so
 ```
+
+Optionally set `ember.api_url=https://edge.example.com` (or `new Ember\Config(apiUrl: ...)`) to replace the
+connection key's edge API URL; empty uses the key's. An invalid URL disables standalone delivery.
+It requires a native library newer than v0.3.0.
 
 The library seals and sends records in the background. Failed standalone delivery never falls back to the agent.
 

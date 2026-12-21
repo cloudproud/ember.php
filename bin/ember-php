@@ -11,8 +11,8 @@ if (PHP_VERSION_ID < 80200 || PHP_INT_SIZE !== 8) {
     exit(1);
 }
 require $_composer_autoload_path ?? __DIR__ . '/../autoload.php';
-if ($argc !== 5 || !in_array($argv[1], ['prepare', 'drain'], true)) {
-    fwrite(STDERR, "Usage: ember-php prepare|drain QUEUE_DIR KEY_FILE NODE\n");
+if (($argc !== 5 && $argc !== 6) || !in_array($argv[1], ['prepare', 'drain'], true)) {
+    fwrite(STDERR, "Usage: ember-php prepare|drain QUEUE_DIR KEY_FILE NODE [API_URL]\n");
     exit(2);
 }
 if ($missing = Worker::missing()) {
@@ -20,7 +20,7 @@ if ($missing = Worker::missing()) {
     exit(1);
 }
 try {
-    $worker = new Worker($argv[2], $argv[3], $argv[4]);
+    $worker = new Worker($argv[2], $argv[3], $argv[4], null, $argv[5] ?? '');
     if ($argv[1] === 'prepare') {
         $worker->prepare();
         echo "Queue ready.\n";
@@ -30,6 +30,6 @@ try {
         exit(in_array($report['reason'], ['ok', 'empty', 'busy'], true) && !$report['dropped'] ? 0 : 1);
     }
 } catch (Throwable $e) {
-    fwrite(STDERR, "Cannot start PHP worker: check the private directory, key file and node.\n");
+    fwrite(STDERR, "Cannot start PHP worker: check the private directory, key file, node and API URL.\n");
     exit(1);
 }

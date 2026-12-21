@@ -21,7 +21,8 @@ final class Worker
         private string $queueDir,
         #[\SensitiveParameter] private string $keyFile,
         private string $node,
-        #[\SensitiveParameter] private ?string $queueSeed = null
+        #[\SensitiveParameter] private ?string $queueSeed = null,
+        private string $apiUrl = ''
     ) {
     }
 
@@ -66,7 +67,7 @@ final class Worker
             throw new RuntimeException('Missing PHP worker requirements');
         }
         if ($this->pid !== getmypid()) {
-            $this->platform = new Platform($this->keyFile, $this->node);
+            $this->platform = new Platform($this->keyFile, $this->node, '', $this->apiUrl);
             $this->producer = null;
             $this->pid = getmypid();
         }

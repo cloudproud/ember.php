@@ -10,7 +10,7 @@ final class NativeSender
 {
     // const char * lets FFI borrow the binary PHP string; the native function reads exactly len bytes.
     private const API = <<<'C'
-void *ember_sender_get(const char *key_file, const char *kind, const char *node, const char *addresses);
+void *ember_sender_get(const char *key_file, const char *kind, const char *node, const char *addresses, const char *api_url);
 int ember_sender_push(void *handle, const char *data, size_t len);
 C;
 
@@ -41,11 +41,12 @@ C;
                 if (!$pid || !\extension_loaded('ffi') || ($config->keyFile[0] ?? '') !== '/'
                     || ($config->nativeLibrary[0] ?? '') !== '/' || $config->node === ''
                     || \strpos($config->keyFile, "\0") !== false || \strpos($config->node, "\0") !== false
-                    || \strpos($config->nativeLibrary, "\0") !== false) {
+                    || \strpos($config->nativeLibrary, "\0") !== false || \strpos($config->apiUrl, "\0") !== false) {
                     return false;
                 }
                 $this->ffi = \FFI::cdef(self::API, $config->nativeLibrary);
-                $this->sender = $this->ffi->ember_sender_get($config->keyFile, 'service', $config->node, null);
+                $this->sender = $this->ffi->ember_sender_get($config->keyFile, 'service', $config->node, null,
+                    \trim($config->apiUrl));
             }
             return $this->sender !== null
                 && $this->ffi->ember_sender_push($this->sender, $submission, \strlen($submission)) === 1;

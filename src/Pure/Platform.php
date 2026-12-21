@@ -24,8 +24,12 @@ final class Platform
     private int $offset = 0;
     private int $retryAfter = 0;
 
-    public function __construct(#[\SensitiveParameter] string $keyFile, private readonly string $node, string $name = '')
-    {
+    public function __construct(
+        #[\SensitiveParameter] string $keyFile,
+        private readonly string $node,
+        string $name = '',
+        string $apiUrl = ''
+    ) {
         $host = gethostname() ?: '';
         if (strlen($host) > 256 || !preg_match('/\A[^\s\p{Cc}]+\z/u', $host)) {
             $host = '';
@@ -37,7 +41,7 @@ final class Platform
             || !preg_match('/\A[^\p{Cc}]+\z/u', $name)) {
             throw new RuntimeException('Invalid Ember service or instance name');
         }
-        $this->connection = ConnectionKey::read($keyFile);
+        $this->connection = ConnectionKey::read($keyFile, $apiUrl);
         $this->prefix = rtrim(parse_url($this->connection->url, PHP_URL_PATH) ?? '', '/');
         $params = ['sdk' => 'php', 'started_at' => gmdate(DATE_RFC3339), 'pid' => (string) getmypid(), 'host' => $host];
         $claims = Pb::str(1, $node) . Pb::str(2, $name);

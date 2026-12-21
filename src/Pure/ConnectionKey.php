@@ -66,15 +66,18 @@ final class ConnectionKey
         }
     }
 
-    /** Apply the producer's transport policy in addition to the portable connection-key format. */
-    public static function read(#[\SensitiveParameter] string $path): self
+    /**
+     * Apply the producer's transport policy in addition to the portable connection-key format. A non-empty
+     * $apiUrl replaces the key's edge API URL, under the same rules.
+     */
+    public static function read(#[\SensitiveParameter] string $path, string $apiUrl = ''): self
     {
         if (!str_starts_with($path, '/')) {
             throw new RuntimeException('Expected an absolute Ember connection key path');
         }
         $text = self::readFile($path, self::MAX_KEY * 2);
         try {
-            $key = self::decode($text);
+            $key = self::decode($text, $apiUrl);
         } finally {
             sodium_memzero($text);
         }
@@ -94,7 +97,7 @@ final class ConnectionKey
         return $key;
     }
 
-    public static function decode(#[\SensitiveParameter] string $text): self
+    public static function decode(#[\SensitiveParameter] string $text, string $apiUrl = ''): self
     {
         $text = trim($text, self::WHITESPACE);
         if (strlen($text) > self::MAX_KEY || !str_starts_with($text, self::PREFIX)) {
@@ -113,6 +116,13 @@ final class ConnectionKey
                 || (isset($fields[3]) && strlen($fields[3]) !== SODIUM_CRYPTO_SIGN_SEEDBYTES)
                 || ($token !== null && (strlen($token) > 4096 || str_contains($token, "\0") || !preg_match('//u', $token)))) {
                 throw new RuntimeException('Invalid Ember connection key');
+            }
+            $apiUrl = trim($apiUrl, self::WHITESPACE);
+            if ($apiUrl !== '') {
+                if (!self::validUrl($apiUrl)) {
+                    throw new RuntimeException('Invalid Ember API URL: ' . $apiUrl);
+                }
+                $url = $apiUrl;
             }
             $hex = bin2hex($fields[2]);
             $id = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-' . substr($hex, 12, 4)

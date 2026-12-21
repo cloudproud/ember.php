@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.3.0
+composer require cloudproud/ember.php:0.4.0
 ```
 
 ## Pure PHP delivery
@@ -65,11 +65,17 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    without credentials or network access. It returns `null` if unknown, busy or unavailable.
 
 `$client->backend()` reports the selected transport. `Client::stats()['sent']` counts local acceptance,
-not delivery. Each HTTP event, span export or database binding is encrypted locally with a sodium sealed box.
+not delivery. Each HTTP event or span export is encrypted locally with a sodium sealed box.
+Database connection signals are not queued: a later drain could associate statements with the wrong request.
+Use the native sender or host agent for those joins.
 Requests never wait on enrollment, network delivery or a lock. Local filesystem operations still cost time:
 do not use network mounts. There are 256 slots (up to about 49 MiB); contention, full queues or worker
 failures lose captures. Each drain discards items older than 15 minutes as it encounters them. If scheduling
 stops, ciphertext remains until drained or removed. Use the agent or native library for high volume.
+
+A `busy` drain means another process holds the worker lock. Missing or unusable worker state returns
+`configuration`. Rerun `prepare` with the same key and node to recreate a missing `worker` file without
+discarding queued captures. The previous acknowledgement and backoff are lost with the file.
 
 The directory, its parents and the scheduler must be trusted. A public key protects confidentiality, not
 writer identity. Same-account plugins are not isolated; do not use this mode across mutually untrusted
@@ -100,7 +106,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.3.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.4.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -115,6 +121,19 @@ ember.native_library=/opt/ember/libember_native.so
 ```
 
 The library seals and sends records in the background. Failed standalone delivery never falls back to the agent.
+
+## Framework routes and sequential workers
+
+A router can call `ember_set_route('/orders/{order}')` with a declared template, never a request path or
+bound value. Use `ember_set_route('')` only when routing failed. Ember keeps the requested path as a field
+and marks explicit routing misses with response 404 or 405 as unmatched. Without router context the operation
+still names the PHP script. With `ember.so`, use an extension build that also exposes `ember_set_route`.
+
+In a sequential worker without the extension, use a fresh client per unit. Call `startScope()` instead of
+`start()`, then `finish()` for a job or `finishHttp($server, $body, $status, $responseBytes)` for an HTTP
+request. The latter takes request-local CGI variables, raw request body and response measurements. Always
+finish, including on failure. Scopes cannot overlap. The [Laravel integration](https://github.com/cloudproud/ember-laravel#install)
+manages these boundaries for Laravel.
 
 ## Spans
 

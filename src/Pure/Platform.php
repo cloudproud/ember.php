@@ -58,14 +58,41 @@ final class Platform
         return $this->connection->queueSeed($this->node);
     }
 
+    /** Scope encrypted in-memory instance state to this endpoint, enrollment credential and service. */
+    public function instanceCacheKey(): string
+    {
+        $seed = $this->queueSeed();
+        try {
+            return hash_hkdf('sha256', $seed, 32, "ember/v1/php/instance\0" . $this->connection->url
+                . "\0" . $this->connection->credential);
+        } finally {
+            sodium_memzero($seed);
+        }
+    }
+
+    public function clockOffset(): int
+    {
+        return $this->offset;
+    }
+
+    /** Resume only from authenticated, in-memory registration state. */
+    public function resume(SigningKey $key, #[\SensitiveParameter] string $registered, int $offset): void
+    {
+        $fields = Producer::registration($registered);
+        sodium_memzero($fields[3]);
+        $this->id = $fields[1];
+        $this->instance = $key;
+        $this->offset = $offset;
+    }
+
     /** Returns the authenticated, validated InstanceRegistered. The caller must wipe it after use. */
-    public function register(int $timeoutMs = 3000): string
+    public function register(int $timeoutMs = 3000, ?SigningKey $key = null): string
     {
         $this->retryAfter = 0;
         $this->instance = null;
         $status = 0;
         try {
-            $key = new SigningKey();
+            $key ??= new SigningKey();
             $body = $this->claims . Pb::bytes(5, $key->public) . Pb::str(6, 'service');
             $headers = $this->connection->registrationHeaders($this->prefix . self::REGISTER, $body, time() + $this->offset);
             try {
@@ -76,10 +103,7 @@ final class Platform
                 }
             }
             if ($status === 201 && $registered !== null) {
-                $fields = Producer::registration($registered);
-                sodium_memzero($fields[3]);
-                $this->id = $fields[1];
-                $this->instance = $key;
+                $this->resume($key, $registered, $this->offset);
                 return $registered;
             }
         } catch (\Throwable) {
@@ -119,8 +143,9 @@ final class Platform
         if (strlen($value) !== 29 || str_contains($value, "\0")) {
             return null;
         }
-        $date = \DateTimeImmutable::createFromFormat(DATE_RFC7231, $value, new \DateTimeZone('UTC'));
-        return $date && $date->format(DATE_RFC7231) === $value ? $date->getTimestamp() : null;
+        $format = 'D, d M Y H:i:s \G\M\T';
+        $date = \DateTimeImmutable::createFromFormat($format, $value, new \DateTimeZone('UTC'));
+        return $date && $date->format($format) === $value ? $date->getTimestamp() : null;
     }
 
     private function timing(string $date, string $retry): void

@@ -1,7 +1,6 @@
 <?php
 /*
- * The global functions the extension defines, for requests without it: ember_trace_id(), ember_set_principal() and
- * ember_set_actor() act on the client of the request in progress (Ember\Client::current()).
+ * Without the extension these functions act on the current SDK client.
  */
 
 if (!\function_exists('ember_trace_id')) {
@@ -10,6 +9,17 @@ if (!\function_exists('ember_trace_id')) {
     {
         $client = \Ember\Client::current();
         return $client !== null ? $client->requestId() : null;
+    }
+}
+
+if (!\extension_loaded('ember') && !\function_exists('ember_set_route')) {
+    /** A trusted router's template, never the incoming path. Empty means no route matched. */
+    function ember_set_route(string $route): void
+    {
+        $client = \Ember\Client::current();
+        if ($client !== null) {
+            $client->setRoute($route);
+        }
     }
 }
 

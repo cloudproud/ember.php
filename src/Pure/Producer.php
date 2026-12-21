@@ -109,25 +109,13 @@ final class Producer
         return Pb::uint($tag, $pid);
     }
 
-    private function binding(string $raw): string
-    {
-        $b = Wire::one($raw, [1 => 2, 2 => 2, 3 => 0]);
-        $server = Server::normalize($b[2] ?? '');
-        if ($server === null || !preg_match('/^[a-f0-9]{32}$/D', $b[1] ?? '') || $b[1] === str_repeat('0', 32)
-            || ($b[3] ?? 0) <= 0) {
-            throw new UnexpectedValueException('Invalid binding');
-        }
-        return Pb::str(1, $this->hash->value('#server', $server))
-            . Pb::str(2, $this->hash->value('#request', $b[1])) . Pb::uint(3, $b[3]);
-    }
-
     /** Input is a CaptureBatch. Count invalid submissions, not individual spans of a rejected export. */
     public function seal(#[\SensitiveParameter] string $batch, int &$dropped = 0, int $until = PHP_INT_MAX): string
     {
         if ($batch === '' || strlen($batch) > 2 << 20) {
             throw new UnexpectedValueException('Invalid local batch');
         }
-        $dropped = $ordinal = $expanded = $bindings = 0;
+        $dropped = $ordinal = $expanded = 0;
         $id = substr(pack('J', (int) (microtime(true) * 1000)), 2) . random_bytes(10);
         $id[6] = chr((ord($id[6]) & 15) | 0x70);
         $id[8] = chr((ord($id[8]) & 63) | 0x80);
@@ -145,13 +133,10 @@ final class Producer
                         throw new UnexpectedValueException('Invalid capture');
                     }
                     $item = Wire::one($capture, [1 => 2, 2 => 2, 3 => 2]);
-                    if (count($item) !== 1) {
-                        throw new UnexpectedValueException('Expected one capture');
+                    if (count($item) !== 1 || isset($item[3])) {
+                        throw new UnexpectedValueException('Expected one event or trace export');
                     }
-                    if (isset($item[3])) {
-                        $result .= Pb::bytes(14, $this->binding($item[3]));
-                        ++$bindings;
-                    } elseif (isset($item[1])) {
+                    if (isset($item[1])) {
                         $raw = $item[1];
                         $pid = self::pid(Wire::one($raw, [13 => 2])[13] ?? null, 3);
                         $observation = $this->http->observe($raw);
@@ -195,6 +180,6 @@ final class Producer
         } finally {
             sodium_memzero($dataKey);
         }
-        return !$ordinal && !$bindings ? '' : $result . Pb::uint(7, $dropped);
+        return !$ordinal ? '' : $result . Pb::uint(7, $dropped);
     }
 }

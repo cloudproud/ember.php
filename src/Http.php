@@ -24,7 +24,7 @@ final class Http
      * @param int $size bytes the script output
      */
     public static function submission(array $s, Config $config, string $request, string $principal, ?string $actor,
-        int $size): ?string
+        int $size, ?string $route = null, ?string $body = null, ?int $status = null): ?string
     {
         $limit = $config->captureLimit;
         $id = self::serverVar($s, 'HTTP_X_REQUEST_ID');
@@ -38,7 +38,7 @@ final class Http
         $method = \strtr(self::serverVar($s, 'REQUEST_METHOD'), 'abcdefghijklmnopqrstuvwxyz',
             'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
         $script = self::serverVar($s, 'SCRIPT_NAME');
-        $operation = $method . ' ' . ($script !== '' ? $script : $path);
+        $operation = $method . ' ' . ($route ?: ($script !== '' ? $script : $path));
         [$traceId, $sampled] = self::traceParent(self::serverVar($s, 'HTTP_TRACEPARENT'));
         $client = self::clientAddress($s, self::networks($config->trustedProxies));
         $actor = self::capActor($actor ?? self::actor($s, $config->actor, $client));
@@ -52,6 +52,9 @@ final class Http
         if ($encoding === 4) {
             // PHP consumed the multipart body itself
             $bodySize = \max($cl, 0);
+        } elseif ($body !== null) {
+            $bodySize = \max($cl, \strlen($body));
+            $data = \substr($body, 0, \min($limit, Client::MAX_SUBMISSION + 1));
         } else {
             $seen = 0;
             $in = \fopen('php://input', 'rb');
@@ -73,7 +76,8 @@ final class Http
             $data = (string) \substr($data, 0, $limit);
         }
 
-        $status = \http_response_code();
+        $status = $status ?? \http_response_code();
+        $unmatched = $route === '' && ($status === 404 || $status === 405);
         $response = [['status', (string) ($status ?: 200)], ['size', (string) $size]];
 
         $headers = [];
@@ -102,14 +106,15 @@ final class Http
 
         $event = static function (bool $withData) use ($id, $ts, $traceId, $sampled, $operation, $client,
             $principal, $request, $path, $query, $sorted, $encoding, $data, $limit, $bodySize, $response,
-            $actor): string {
+            $actor, $unmatched): string {
             $parts = self::part('path', false, 1, [['uri', $path]])
                 . self::part('query', false, 1, self::parseQuery($query))
                 . self::part('header', true, 1, $sorted)
                 . self::part('body', false, $encoding, [], $withData ? $data : '', $bodySize > $limit, $bodySize)
                 . self::part('response', false, 1, $response, '', false, 0, 1);
             $event = Pb::str(1, $id) . Pb::uint(2, $ts) . Pb::str(3, $traceId) . Pb::uint(5, $sampled ? 1 : 0)
-                . Pb::str(6, 'http') . Pb::str(7, $operation) . $parts . Pb::str(10, $client)
+                . Pb::str(6, 'http') . Pb::str(7, $operation) . Pb::uint(8, (int) $unmatched)
+                . $parts . Pb::str(10, $client)
                 . Pb::str(11, $principal) . Pb::str(12, $request) . Pb::str(17, $actor);
             return "\x01" . Pb::bytes(1, $event);
         };

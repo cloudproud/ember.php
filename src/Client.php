@@ -39,6 +39,8 @@ final class Client
     private $request;
     /** @var array|null $_SERVER as the server passed it, for an HTTP request: scripts may rewrite theirs */
     private $server;
+    /** @var string|null trusted template, '' for router miss, null without router knowledge */
+    private $route;
     /** @var string */
     private $principal = '';
     /** @var string|null what {@see self::setActor()} set, over the configured actor key */
@@ -117,10 +119,26 @@ final class Client
      */
     public function start(): void
     {
+        $this->begin(false);
+    }
+
+    /**
+     * Start one explicit unit of work in a sequential worker. Pair with finish() or finishHttp().
+     * No process shutdown callbacks or output buffers. A PHP extension request cannot be subdivided.
+     */
+    public function startScope(): void
+    {
+        if (!$this->extension && self::$current === null) {
+            $this->begin(true);
+        }
+    }
+
+    private function begin(bool $scoped): void
+    {
         if ($this->started || !$this->config->enabled) {
             return;
         }
-        $this->guard(function () {
+        $this->guard(function () use ($scoped) {
             if (!$this->extension) {
                 $request = \bin2hex(\random_bytes(16));
                 if ($request === '00000000000000000000000000000000') {
@@ -136,6 +154,10 @@ final class Client
                 return;
             }
             $this->signal(self::SIGNAL_REQUEST_START);
+            if ($scoped) {
+                $this->ended = true;
+                return;
+            }
             if (\PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && isset($_SERVER['REQUEST_METHOD'])) {
                 $this->server = $_SERVER;
                 \ob_start(function ($buffer, $phase) {
@@ -165,11 +187,26 @@ final class Client
      */
     public function finish(): void
     {
+        $this->complete(null, null);
+    }
+
+    /** End a worker HTTP scope with its own CGI variables, request body, status and response byte count. */
+    public function finishHttp(array $server, string $body, int $status, int $size): void
+    {
+        if (!$this->extension && $this->started && !$this->finished && $this->server === null) {
+            $this->server = $server;
+            $this->size = $size;
+            $this->complete($body, $status);
+        }
+    }
+
+    private function complete(?string $body, ?int $status): void
+    {
         if (!$this->started || $this->finished) {
             return;
         }
         $this->finished = true;
-        $this->guard(function () {
+        $this->guard(function () use ($body, $status) {
             try {
                 if ($this->server !== null) {
                     $size = $this->size;
@@ -181,7 +218,7 @@ final class Client
                         }
                     }
                     $submission = Http::submission($this->server, $this->config, (string) $this->request,
-                        $this->principal, $this->actor, $size);
+                        $this->principal, $this->actor, $size, $this->route, $body, $status);
                     $submission === null ? self::$dropped++ : $this->send($submission);
                 }
                 $this->flush();
@@ -213,6 +250,22 @@ final class Client
         return $this->finished ? null : $this->request;
     }
 
+    /** Accept only declared route templates that also fit the trace mapping. Never pass an actual URL. */
+    public function setRoute(string $route): bool
+    {
+        if ($route !== '' && !\preg_match('~^/[A-Za-z0-9_./{}:*$\[\]-]{0,127}$~D', $route)) {
+            return false;
+        }
+        if ($this->extension) {
+            if (\function_exists('ember_set_route')) {
+                \ember_set_route($route);
+            }
+        } else {
+            $this->route = $route;
+        }
+        return true;
+    }
+
     /** Records the principal the script authenticated for this request; the last call wins. */
     public function setPrincipal(string $principal): void
     {
@@ -234,11 +287,11 @@ final class Client
      * (an IPv6 address in brackets) or `unix:PATH` (PostgreSQL: the socket file, `DIR/.s.PGSQL.PORT`), sent in its
      * canonical form (docs/contract.md, "Server addresses"); anything else is not signaled. The database sensor's
      * statements on that connection then join the request ({@see Mysqli} calls it). The extension signals mysqli
-     * and pgsql connections itself.
+     * and pgsql connections itself. Scheduled delivery cannot signal connections in time for the join.
      */
     public function databaseConnection(int $id, string $server): void
     {
-        if (!$this->extension && $this->started && !$this->finished && $id > 0) {
+        if (!$this->extension && !$this->pure && $this->started && !$this->finished && $id > 0) {
             $this->guard(function () use ($id, $server) {
                 $server = Pure\Server::normalize($server);
                 if ($server !== null) {
@@ -323,7 +376,7 @@ final class Client
     private function signal(int $signal, int $connection = 0, string $server = ''): void
     {
         // Every PHP queue item carries its own request key. There is no cross-request state to signal.
-        if ($this->pure && $signal !== self::SIGNAL_DATABASE_CONNECTION) {
+        if ($this->pure) {
             return;
         }
         $this->send("\x01" . Pb::bytes(3, Pb::uint(1, $signal) . Pb::str(2, (string) $this->request)

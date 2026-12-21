@@ -65,8 +65,18 @@ final class Queue
             for ($i = 0; $i < self::SLOTS; ++$i) {
                 fclose(fopen("$dir/$i", 'xb'));
             }
-            fclose(fopen($dir . '/worker', 'xb'));
             self::publish($identity, $fingerprint);
+        }
+        $worker = $dir . '/worker';
+        if (!file_exists($worker)) {
+            fclose(fopen($worker, 'xb'));
+        }
+        $lock = self::lock($worker);
+        if ($lock === false) {
+            throw new RuntimeException('Invalid worker state file');
+        }
+        if ($lock) {
+            fclose($lock);
         }
         if (!file_exists($dir . '/public')) {
             self::publish($dir . '/public', $pin);
@@ -103,24 +113,25 @@ final class Queue
         return hex2bin($pin);
     }
 
-    /** Never follow a link to a different file or wait for an occupied slot. */
+    /** @return resource|null|false Locked file, null on contention, false on a file or locking error. */
     public static function lock(string $path, bool $readOnly = false)
     {
         clearstatcache(true, $path);
         if (is_link($path) || !is_file($path)) {
-            return null;
+            return false;
         }
         $file = fopen($path, $readOnly ? 'rbn' : 'r+bn');
         if (!$file) {
-            return null;
+            return false;
         }
         $stat = fstat($file);
+        $busy = 0;
         if ($stat && $stat['nlink'] === 1 && ($stat['mode'] & 0170000) === 0100000
-            && flock($file, ($readOnly ? LOCK_SH : LOCK_EX) | LOCK_NB)) {
+            && flock($file, ($readOnly ? LOCK_SH : LOCK_EX) | LOCK_NB, $busy)) {
             return $file;
         }
         fclose($file);
-        return null;
+        return $busy ? null : false;
     }
 
     public static function push(string $dir, #[\SensitiveParameter] string $submission, string $request): bool
@@ -215,12 +226,6 @@ final class Queue
             }
         } elseif ($tag === 4) {
             return Pb::bytes(2, Pb::bytes(1, $data) . Pb::str(2, $request) . Pb::bytes(3, $process));
-        } elseif ($tag === 3) {
-            $signal = Wire::one($data, [1 => 0, 2 => 2, 3 => 0, 4 => 2]);
-            if (($signal[1] ?? 0) === 3 && ($signal[2] ?? '') === $request && isset($signal[3], $signal[4])) {
-                return Pb::bytes(3, Pb::str(1, $request) . Pb::str(2, $signal[4]) . Pb::uint(3, $signal[3])
-                    . Pb::uint(4, $at * 1000) . Pb::bytes(5, $process));
-            }
         }
         throw new UnexpectedValueException('Invalid queue item');
     }

@@ -1,0 +1,22 @@
+{
+    "name": "cloudproud/ember.php",
+    "description": "Ember PHP SDK: captures requests and exports spans standalone or through the Ember host agent",
+    "type": "library",
+    "license": "proprietary",
+    "require": {
+        "php": ">=7.4"
+    },
+    "suggest": {
+        "ext-ffi": "for standalone delivery with libember_native.so when the Ember extension is absent",
+        "ext-mysqli": "for Ember\\Mysqli, which signals database connections",
+        "open-telemetry/sdk": "for Ember\\OpenTelemetry\\SpanExporter, which exports its spans to Ember"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ember\\": "src/"
+        },
+        "files": [
+            "functions.php"
+        ]
+    }
+}

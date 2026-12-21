@@ -17,68 +17,118 @@ final class Queue
     private const HEADER = 24; // time, pid, private request id
     private const MAX_BOX = Client::MAX_SUBMISSION + self::HEADER + SODIUM_CRYPTO_BOX_SEALBYTES;
 
-    public static function check(string $dir): void
+    private static function owner(string $dir): int
     {
-        if (!str_starts_with($dir, '/') || realpath($dir) !== $dir || !is_dir($dir) || (fileperms($dir) & 0777) !== 0700) {
-            throw new RuntimeException('Use a private, absolute local queue directory (0700)');
+        clearstatcache(true, $dir);
+        if (!str_starts_with($dir, '/') || realpath($dir) !== $dir || !is_dir($dir)
+            || (fileperms($dir) & 0777) !== 0700 || ($owner = fileowner($dir)) === false
+            || (function_exists('posix_geteuid') && posix_geteuid() !== $owner)) {
+            throw new RuntimeException('Use a private, owner-only local queue directory (0700)');
+        }
+        return $owner;
+    }
+
+    /** Only single-link regular files owned by the queue account can supply the encryption key. */
+    private static function metadata(string $path, int $owner): string
+    {
+        clearstatcache(true, $path);
+        if (is_link($path) || !is_file($path) || !($file = fopen($path, 'rbn'))) {
+            throw new RuntimeException('Missing queue metadata');
+        }
+        try {
+            $s = fstat($file);
+            if (!$s || $s['uid'] !== $owner || $s['nlink'] !== 1 || ($s['mode'] & 0170022) !== 0100000
+                || (str_ends_with($path, '/public') && ($s['mode'] & 0777) !== 0400)
+                || $s['size'] !== 64 || !preg_match('/^[a-f0-9]{64}$/D', $value = fread($file, 65))) {
+                throw new RuntimeException('Invalid queue metadata');
+            }
+            return $value;
+        } finally {
+            fclose($file);
         }
     }
 
-    public static function prepare(string $dir, string $pin): void
+    public static function prepare(string $dir, string $public): void
     {
-        self::check($dir);
+        $owner = self::owner($dir);
+        $pin = bin2hex($public);
         $identity = $dir . '/identity';
-        if (is_file($identity)) {
-            self::identify($dir, $pin);
-            return;
+        $fingerprint = hash('sha256', $pin);
+        if (file_exists($identity)) {
+            if (self::metadata($identity, $owner) !== $fingerprint) {
+                throw new RuntimeException('Queue belongs to a different worker');
+            }
+        } else {
+            if (count(scandir($dir)) !== 2) {
+                throw new RuntimeException('Prepare an empty queue directory');
+            }
+            for ($i = 0; $i < self::SLOTS; ++$i) {
+                fclose(fopen("$dir/$i", 'xb'));
+            }
+            fclose(fopen($dir . '/worker', 'xb'));
+            self::publish($identity, $fingerprint);
         }
-        if (count(scandir($dir)) !== 2) {
-            throw new RuntimeException('Prepare an empty queue directory');
+        if (!file_exists($dir . '/public')) {
+            self::publish($dir . '/public', $pin);
         }
-        for ($i = 0; $i < self::SLOTS; ++$i) {
-            fclose(fopen("$dir/$i", 'xb'));
+        self::publicKey($dir, $public);
+    }
+
+    /** Never overwrite another setup's record. Readers reject incomplete or writable public keys. */
+    private static function publish(string $path, string $value): void
+    {
+        $file = fopen($path, 'xb');
+        if (!$file) {
+            throw new RuntimeException('Cannot create queue metadata');
         }
-        fclose(fopen($dir . '/worker', 'xb'));
-        if (file_put_contents($identity, hash('sha256', $pin)) !== 64) {
-            throw new RuntimeException('Failed to prepare queue');
+        try {
+            if (fwrite($file, $value) !== 64 || !fflush($file) || !chmod($path, 0400)) {
+                unlink($path);
+                throw new RuntimeException('Cannot install queue metadata');
+            }
+        } finally {
+            fclose($file);
         }
     }
 
-    public static function identify(string $dir, string $pin): void
+    /** The worker's separate identity record binds the queue to one credential and node. */
+    public static function publicKey(string $dir, ?string $expected = null): string
     {
-        $path = $dir . '/identity';
-        if (!preg_match('/^[0-9a-f]{64}$/D', $pin) || is_link($path) || !is_file($path)
-            || file_get_contents($path, false, null, 0, 65) !== hash('sha256', $pin)) {
-            throw new RuntimeException('Queue not prepared for this key');
+        $owner = self::owner($dir);
+        $pin = self::metadata($dir . '/public', $owner);
+        if (hash('sha256', $pin) !== self::metadata($dir . '/identity', $owner)
+            || ($expected !== null && $pin !== bin2hex($expected))) {
+            throw new RuntimeException('Queue identity mismatch');
         }
+        return hex2bin($pin);
     }
 
     /** Never follow a link to a different file or wait for an occupied slot. */
-    public static function lock(string $path)
+    public static function lock(string $path, bool $readOnly = false)
     {
         clearstatcache(true, $path);
         if (is_link($path) || !is_file($path)) {
             return null;
         }
-        $file = fopen($path, 'r+bn');
+        $file = fopen($path, $readOnly ? 'rbn' : 'r+bn');
         if (!$file) {
             return null;
         }
         $stat = fstat($file);
-        if ($stat && $stat['nlink'] === 1 && ($stat['mode'] & 0170000) === 0100000 && flock($file, LOCK_EX | LOCK_NB)) {
+        if ($stat && $stat['nlink'] === 1 && ($stat['mode'] & 0170000) === 0100000
+            && flock($file, ($readOnly ? LOCK_SH : LOCK_EX) | LOCK_NB)) {
             return $file;
         }
         fclose($file);
         return null;
     }
 
-    public static function push(string $dir, string $pin, #[\SensitiveParameter] string $submission, string $request): bool
+    public static function push(string $dir, #[\SensitiveParameter] string $submission, string $request): bool
     {
         if (strlen($submission) > Client::MAX_SUBMISSION || !preg_match('/^[a-f0-9]{32}$/D', $request)) {
             return false;
         }
-        self::check($dir);
-        self::identify($dir, $pin);
+        $public = self::publicKey($dir);
         $start = random_int(0, self::SLOTS - 1);
         for ($i = 0; $i < 8; ++$i) {
             $slot = self::lock($dir . '/' . (($start + $i) % self::SLOTS));
@@ -89,7 +139,7 @@ final class Queue
                 if (fstat($slot)['size'] !== 0) {
                     continue;
                 }
-                $box = sodium_crypto_box_seal(pack('N2', time(), getmypid()) . hex2bin($request) . $submission, hex2bin($pin));
+                $box = sodium_crypto_box_seal(pack('N2', time(), getmypid()) . hex2bin($request) . $submission, $public);
                 if (fwrite($slot, $box) !== strlen($box) || !fflush($slot)) {
                     ftruncate($slot, 0);
                     return false;

@@ -32,8 +32,6 @@ final class Config
     public $nativeLibrary;
     /** @var string private local directory prepared by the pure PHP worker */
     public $phpQueue;
-    /** @var string the worker's pinned public queue key, in lowercase hex */
-    public $phpQueueKey;
 
     /**
      * @param string[]|string $trustedProxies a list, or comma-separated as `ember.trusted_proxies` writes them
@@ -48,8 +46,7 @@ final class Config
         string $keyFile = '',
         string $node = '',
         string $nativeLibrary = '/opt/ember/libember_native.so',
-        string $phpQueue = '',
-        string $phpQueueKey = ''
+        string $phpQueue = ''
     ) {
         $this->socket = $socket;
         $this->captureLimit = \max(0, $captureLimit);
@@ -61,13 +58,12 @@ final class Config
         $this->node = $node;
         $this->nativeLibrary = $nativeLibrary;
         $this->phpQueue = $phpQueue;
-        $this->phpQueueKey = $phpQueueKey;
     }
 
     /**
      * The settings of php.ini (get_cfg_var, so `.htaccess` and `ini_set()` cannot change them): `ember.enabled`,
      * `ember.socket`, `ember.capture_limit`, `ember.trusted_proxies`, `ember.actor`, `ember.key_file`, `ember.node`,
-     * `ember.native_library`, `ember.php_queue` and `ember.php_queue_key`, with the defaults above when unset.
+     * `ember.native_library` and `ember.php_queue`, with the defaults above when unset.
      */
     public static function fromIni(): self
     {
@@ -83,8 +79,7 @@ final class Config
             (string) \get_cfg_var('ember.key_file'),
             (string) \get_cfg_var('ember.node'),
             $library === false ? '/opt/ember/libember_native.so' : $library,
-            (string) \get_cfg_var('ember.php_queue'),
-            (string) \get_cfg_var('ember.php_queue_key')
+            (string) \get_cfg_var('ember.php_queue')
         );
     }
 

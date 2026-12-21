@@ -74,7 +74,7 @@ final class Client
             if ($this->config->keyFile !== '' || $this->config->node !== '') {
                 $this->native = new NativeSender($this->config);
             } else {
-                $this->pure = $this->config->phpQueue !== '' || $this->config->phpQueueKey !== '';
+                $this->pure = $this->config->phpQueue !== '';
             }
         }
     }
@@ -336,8 +336,7 @@ final class Client
         if ($this->pure) {
             try {
                 $sent = \PHP_VERSION_ID >= 80200 && \PHP_INT_SIZE === 8 && \extension_loaded('sodium')
-                    && Pure\Queue::push($this->config->phpQueue, $this->config->phpQueueKey,
-                        $submission, (string) $this->request);
+                    && Pure\Queue::push($this->config->phpQueue, $submission, (string) $this->request);
             } catch (\Throwable $e) {
                 $sent = false;
             }

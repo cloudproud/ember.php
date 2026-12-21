@@ -22,7 +22,8 @@ if ($missing = Worker::missing()) {
 try {
     $worker = new Worker($argv[2], $argv[3], $argv[4]);
     if ($argv[1] === 'prepare') {
-        echo $worker->prepare(), "\n";
+        $worker->prepare();
+        echo "Queue ready.\n";
     } else {
         $report = $worker->runOnce();
         echo json_encode($report), "\n";

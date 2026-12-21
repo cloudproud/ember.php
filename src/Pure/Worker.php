@@ -82,15 +82,13 @@ final class Worker
         }
     }
 
-    /** Provision an empty directory offline. Pin this PUBLIC value in trusted request configuration. */
-    public function prepare(): string
+    /** Provision the queue and its public key offline. Repeating setup never replaces another worker's key. */
+    public function prepare(): void
     {
         set_error_handler(static fn() => true);
         try {
             $pair = $this->queueKeys();
-            $pin = bin2hex(sodium_crypto_box_publickey($pair));
-            Queue::prepare($this->queueDir, $pin);
-            return $pin;
+            Queue::prepare($this->queueDir, sodium_crypto_box_publickey($pair));
         } catch (Throwable $e) {
             throw new RuntimeException('Cannot prepare queue: check requirements, key, node and private directory');
         } finally {
@@ -101,6 +99,33 @@ final class Worker
         }
     }
 
+    /** Last acknowledged delivery in Unix seconds, or null if unknown, unavailable or currently draining. */
+    public static function lastSuccess(string $queueDir): ?int
+    {
+        set_error_handler(static fn() => true);
+        try {
+            Queue::publicKey($queueDir);
+            $file = Queue::lock($queueDir . '/worker', true);
+            return $file ? self::state($file)[1] : null;
+        } catch (Throwable $e) {
+            return null;
+        } finally {
+            if (isset($file) && is_resource($file)) {
+                fclose($file);
+            }
+            restore_error_handler();
+        }
+    }
+
+    private static function state($file): array
+    {
+        $state = fread($file, 64);
+        if (!preg_match('/^([0-9]{1,12}) ([0-9]{1,12})$/D', $state, $m)) {
+            return [0, null];
+        }
+        return [(int) $m[1], (int) $m[2] ?: null];
+    }
+
     /** Counts are local submissions, not spans. Only an HTTP 204 counts as acceptance. */
     public function runOnce(int $timeoutMs = 4000, int $maxItems = 64, int $maxBytes = 1048576): array
     {
@@ -109,16 +134,13 @@ final class Worker
         $until = hrtime(true) + max(0, min(30000, $timeoutMs)) * 1000000;
         set_error_handler(static fn() => true);
         try {
-            Queue::check($this->queueDir);
             $pair = $this->queueKeys();
-            Queue::identify($this->queueDir, bin2hex(sodium_crypto_box_publickey($pair)));
+            Queue::publicKey($this->queueDir, sodium_crypto_box_publickey($pair));
             $lock = Queue::lock($this->queueDir . '/worker');
             if (!$lock) {
                 $reason = 'busy';
             } else {
-                $state = explode(' ', (string) fread($lock, 64));
-                $this->retryAt = (int) ($state[0] ?? 0);
-                $this->lastSuccess = (int) ($state[1] ?? 0) ?: null;
+                [$this->retryAt, $this->lastSuccess] = self::state($lock);
                 if ($this->retryAt > time()) {
                     $reason = 'backoff';
                 } else {

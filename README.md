@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.2.0
+composer require cloudproud/ember.php:0.3.0
 ```
 
 ## Pure PHP delivery
@@ -23,30 +23,31 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
 
 1. Store a service-scoped enrollment connection key outside the web root, readable only by the worker.
    Use HTTPS. Create an empty directory outside the web root and backups, mode 0700, one per deployment.
-   Run preparation as the queue owner, replacing `shop` with your service node:
+   Run preparation as the dedicated account that owns the queue and runs PHP, replacing `shop`
+   with your service node. Only the worker needs the connection key.
 
    ```sh
    mkdir -m 700 /var/lib/ember/shop
    vendor/bin/ember-php prepare /var/lib/ember/shop /etc/ember/shop.key shop
    ```
 
-2. Copy the printed **public** key to trusted configuration as `EMBER_QUEUE_PUBLIC`. Never substitute the
-   connection key or read the pin from the writable queue. Start once in the front controller:
+   `prepare` installs the public encryption key automatically and prints `Queue ready.` No secret is
+   written to the queue. For an existing 0.2.0 queue, rerun `prepare` with the original key and node
+   before switching the web code. Pending captures are preserved. Remove `phpQueueKey` from your
+   constructor or `ember.php_queue_key` from `php.ini`.
+
+2. Start once in the front controller. The web process needs only the queue path:
 
    ```php
    require __DIR__ . '/vendor/autoload.php';
 
-   $client = new Ember\Client(new Ember\Config(
-       service: 'shop',
-       phpQueue: '/var/lib/ember/shop',
-       phpQueueKey: (string) getenv('EMBER_QUEUE_PUBLIC'),
-   ));
+   $client = new Ember\Client(new Ember\Config(phpQueue: '/var/lib/ember/shop'));
    $client->start();
    ```
 
-   With `auto_prepend_file`, set `ember.php_queue` and `ember.php_queue_key` in `php.ini` instead.
+   With `auto_prepend_file`, set `ember.php_queue=/var/lib/ember/shop` in `php.ini` instead.
    Leave `ember.key_file` and `ember.node` unset in the web process: those select the native library.
-   An invalid queue or pin drops captures; it never falls back to another transport.
+   Missing or inconsistent queue metadata drops captures; it never falls back to another transport.
 
 3. Schedule the following from the project directory, for example every five minutes via hosting-panel
    cron. Run it outside captured requests. No connection to Ember is made on an empty queue.
@@ -60,6 +61,8 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    counts submissions acknowledged by Ember, `dropped` counts consumed losses, `reason` describes the run
    and `lastSuccess` is the last acknowledgement in Unix seconds or `null`. A new worker registers a new
    instance when it has work. Reuse a worker for frequent drains; respect enrollment limits.
+   For a local health check, `Ember\Pure\Worker::lastSuccess($dir)` reads the last acknowledgement
+   without credentials or network access. It returns `null` if unknown, busy or unavailable.
 
 `$client->backend()` reports the selected transport. `Client::stats()['sent']` counts local acceptance,
 not delivery. Each HTTP event, span export or database binding is encrypted locally with a sodium sealed box.
@@ -71,7 +74,7 @@ stops, ciphertext remains until drained or removed. Use the agent or native libr
 The directory, its parents and the scheduler must be trusted. A public key protects confidentiality, not
 writer identity. Same-account plugins are not isolated; do not use this mode across mutually untrusted
 sites or where credentials and storage cannot be protected. For rotation, drain the previous queue, prepare
-a new directory with the new key and update both the path and pin. For federated credentials with a token
+a new directory with the new key and update the queue path. For federated credentials with a token
 file, use the PHP API and inject a separate persistent random 32-byte `queueSeed:` secret into the worker
 at preparation and every drain. Never put this seed in request configuration.
 
@@ -97,7 +100,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.2.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.3.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 

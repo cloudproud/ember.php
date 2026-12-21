@@ -61,6 +61,7 @@ root-owned and read-only to PHP. Mount a connection key authorized for the servi
 root**, for example `/run/secrets/ember.key`, readable only by the worker account. Use a separate PHP deployment
 per service: the extension loads its library at startup and the worker reads the key after forking. Code running
 as that worker has the same access to the key. If that is inappropriate, keep the key in the agent instead.
+Allow the worker to reach the edge API in the key over HTTPS. New keys default to `https://edge.lab.ember.cloudproud.io`.
 
 Configure the **startup** `php.ini` (not a per-pool or virtual host override) and restart the workers:
 

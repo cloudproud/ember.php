@@ -14,6 +14,9 @@ composer config repositories.ember git https://github.com/cloudproud/ember.php.g
 composer require cloudproud/ember.php
 ```
 
+For direct delivery, PHP uses the edge API in the connection key. New keys default to
+`https://edge.lab.ember.cloudproud.io`. For another deployment, create the key with `ember key new --platform URL`.
+
 ## Pure PHP delivery
 
 No FFI, Ember extension, native library, WASM runtime or resident daemon. The request needs `ext-sodium`

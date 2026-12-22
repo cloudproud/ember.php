@@ -138,9 +138,9 @@ final class Worker
             $pair = $this->queueKeys();
             Queue::publicKey($this->queueDir, sodium_crypto_box_publickey($pair));
             $lock = Queue::lock($this->queueDir . '/worker');
-            if (!$lock) {
+            if ($lock === null) {
                 $reason = 'busy';
-            } else {
+            } elseif ($lock !== false) {
                 [$this->retryAt, $this->lastSuccess] = self::state($lock);
                 if ($this->retryAt > time()) {
                     $reason = 'backoff';
@@ -186,6 +186,7 @@ final class Worker
     {
         $sealed = null;
         $previous = null;
+        $retriedClock = false;
         $id = bin2hex(random_bytes(16));
         $remaining = static fn() => intdiv($until - hrtime(true), 1000000);
         for ($attempt = 0; $attempt < 3; ++$attempt) {
@@ -194,6 +195,7 @@ final class Worker
             }
             $status = 0;
             if (!$this->producer) {
+                $offset = $this->platform->clockOffset();
                 try {
                     $registration = $this->platform->register($remaining());
                     try {
@@ -207,6 +209,10 @@ final class Worker
                     $this->producer = $next;
                 } catch (RuntimeException $e) {
                     $status = $e->getCode();
+                    if ($status === 401 && !$retriedClock && $this->platform->clockOffset() !== $offset) {
+                        $retriedClock = true;
+                        continue;
+                    }
                 }
             }
             if ($this->producer) {

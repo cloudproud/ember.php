@@ -405,11 +405,11 @@ final class Client
      * (an IPv6 address in brackets) or `unix:PATH` (PostgreSQL: the socket file, `DIR/.s.PGSQL.PORT`), sent in its
      * canonical form (docs/contract.md, "Server addresses"); anything else is not signaled. The database sensor's
      * statements on that connection then join the request ({@see Mysqli} calls it). The extension signals mysqli
-     * and pgsql connections itself.
+     * and pgsql connections itself. Scheduled delivery cannot signal connections in time for the join.
      */
     public function databaseConnection(int $id, string $server): void
     {
-        if (!$this->extension && $this->started && !$this->finished && $id > 0) {
+        if (!$this->extension && !$this->pure && $this->started && !$this->finished && $id > 0) {
             $this->guard(function () use ($id, $server) {
                 $server = Pure\Server::normalize($server);
                 if ($server !== null) {
@@ -495,7 +495,7 @@ final class Client
     private function signal(int $signal, int $connection = 0, string $server = ''): void
     {
         // Every PHP queue item carries its own request key. There is no cross-request state to signal.
-        if ($this->pure && $signal !== self::SIGNAL_DATABASE_CONNECTION) {
+        if ($this->pure) {
             return;
         }
         $this->send("\x01" . Pb::bytes(3, Pb::uint(1, $signal) . Pb::str(2, (string) $this->request)

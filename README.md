@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.3.0
+composer require cloudproud/ember.php:0.4.0
 ```
 
 ## Pure PHP delivery
@@ -57,10 +57,10 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    ```
 
    A scheduler can instead call `(new Ember\Pure\Worker($dir, $keyFile, 'shop'))->runOnce()`. It attempts
-   one batch (default 4,000 ms budget, 64 queued submissions, 1 MiB or about 3,000 spans); overlapping drains skip. `accepted`
-   counts submissions acknowledged by Ember, `dropped` counts consumed losses, `reason` describes the run
-   and `lastSuccess` is the last acknowledgement in Unix seconds or `null`. A new worker registers a new
-   instance when it has work. Reuse a worker for frequent drains; respect enrollment limits.
+   one batch (default 4,000 ms budget, 64 queued submissions, 1 MiB or about 3,000 spans); overlapping
+   drains skip. `accepted` counts submissions acknowledged by Ember, `dropped` counts consumed losses,
+   `reason` describes the run and `lastSuccess` is the last acknowledgement in Unix seconds or `null`. A new
+   worker registers a new instance when it has work. Reuse a worker for frequent drains; respect enrollment limits.
    For a local health check, `Ember\Pure\Worker::lastSuccess($dir)` reads the last acknowledgement
    without credentials or network access. It returns `null` if unknown, busy or unavailable.
 
@@ -70,11 +70,17 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    the worker. Empty uses the key's URL.
 
 `$client->backend()` reports the selected transport. `Client::stats()['sent']` counts local acceptance,
-not delivery. Each HTTP event, span export or database binding is encrypted locally with a sodium sealed box.
+not delivery. Each HTTP event or span export is encrypted locally with a sodium sealed box.
+Database connection signals are not queued: a later drain could associate statements with the wrong request.
+Use the native sender or host agent for those joins.
 Requests never wait on enrollment, network delivery or a lock. Local filesystem operations still cost time:
 do not use network mounts. There are 256 slots (up to about 49 MiB); contention, full queues or worker
 failures lose captures. Each drain discards items older than 15 minutes as it encounters them. If scheduling
 stops, ciphertext remains until drained or removed. Use the agent or native library for high volume.
+
+A `busy` drain means another process holds the worker lock. Missing or unusable worker state returns
+`configuration`. Rerun `prepare` with the same key and node to recreate a missing `worker` file without
+discarding queued captures. The previous acknowledgement and backoff are lost with the file.
 
 The directory, its parents and the scheduler must be trusted. A public key protects confidentiality, not
 writer identity. Same-account plugins are not isolated; do not use this mode across mutually untrusted
@@ -105,7 +111,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.3.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.4.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -121,7 +127,7 @@ ember.native_library=/opt/ember/libember_native.so
 
 Optionally set `ember.api_url=https://edge.example.com` (or `new Ember\Config(apiUrl: ...)`) to replace the
 connection key's edge API URL; empty uses the key's. An invalid URL disables standalone delivery.
-It requires a native library newer than v0.3.0.
+It requires a native library newer than v0.4.0.
 
 The library seals and sends records in the background. Failed standalone delivery never falls back to the agent.
 

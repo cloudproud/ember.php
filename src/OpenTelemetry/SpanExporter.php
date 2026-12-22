@@ -16,7 +16,8 @@ if (\interface_exists(SpanExporterInterface::class)) {
      * Exports the spans of the OpenTelemetry SDK to Ember through a {@see Client}, as `Submission.traces`, with
      * their own resource and scope. Use it in a `SimpleSpanProcessor` (each span is sent as it ends) or a
      * `BatchSpanProcessor`, but flush the processor before the request ends: Ember stamps spans with the request
-     * their process serves when they arrive.
+     * their process serves when they arrive. The request's SERVER span and `http` event name the same route: the
+     * one given to `ember_set_route()`, else the span's own `http.route`, else the script.
      */
     final class SpanExporter implements SpanExporterInterface
     {
@@ -33,6 +34,7 @@ if (\interface_exists(SpanExporterInterface::class)) {
         public function __construct(Client $client)
         {
             $this->client = $client;
+            $client->useExternalSpans();
         }
 
         public function export(iterable $batch, ?CancellationInterface $cancellation = null): FutureInterface
@@ -50,7 +52,7 @@ if (\interface_exists(SpanExporterInterface::class)) {
                 $key = $encodedResource . "\0" . $encodedScope;
                 $groups[$key] = $groups[$key] ?? [$encodedResource, $encodedScope, [],
                     (string) $resource->getSchemaUrl(), (string) $scope->getSchemaUrl()];
-                $groups[$key][2][] = self::span($span);
+                $groups[$key][2][] = $this->span($span);
             }
             return new CompletedFuture($this->client->export(\array_values($groups)));
         }
@@ -67,10 +69,18 @@ if (\interface_exists(SpanExporterInterface::class)) {
             return true;
         }
 
-        private static function span(SpanDataInterface $span): string
+        private function span(SpanDataInterface $span): string
         {
             $context = $span->getContext();
             $parent = $span->getParentContext();
+            $attributes = $span->getAttributes()->toArray();
+            if ($span->getKind() === 2 && (!$parent->isValid() || $parent->isRemote())) {
+                $declared = $attributes['http.route'] ?? '';
+                $route = $this->client->reconcileRoute(\is_string($declared) ? $declared : '');
+                if ($route !== '') {
+                    $attributes['http.route'] = $route;
+                }
+            }
             $events = [];
             foreach ($span->getEvents() as $event) {
                 $events[] = [$event->getName(), $event->getEpochNanos(), $event->getAttributes()];
@@ -91,7 +101,7 @@ if (\interface_exists(SpanExporterInterface::class)) {
                 self::KINDS[$span->getKind()] ?? 0,
                 $span->getStartEpochNanos(),
                 $span->getEndEpochNanos(),
-                $span->getAttributes(),
+                $attributes,
                 $events,
                 self::STATUS[$status->getCode()] ?? 0,
                 $status->getDescription(),

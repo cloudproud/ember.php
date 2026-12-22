@@ -125,6 +125,19 @@ It requires a native library newer than v0.3.0.
 
 The library seals and sends records in the background. Failed standalone delivery never falls back to the agent.
 
+## Framework routes and sequential workers
+
+A router can call `ember_set_route('/orders/{order}')` with a declared template, never a request path or
+bound value. Use `ember_set_route('')` only when routing failed. Ember keeps the requested path as a field
+and marks explicit routing misses with response 404 or 405 as unmatched. Without router context the operation
+still names the PHP script. With `ember.so`, use an extension build that also exposes `ember_set_route`.
+
+In a sequential worker without the extension, use a fresh client per unit. Call `startScope()` instead of
+`start()`, then `finish()` for a job or `finishHttp($server, $body, $status, $responseBytes)` for an HTTP
+request. The latter takes request-local CGI variables, raw request body and response measurements. Always
+finish, including on failure. Scopes cannot overlap. The [Laravel integration](https://github.com/cloudproud/ember.laravel#install)
+manages these boundaries for Laravel.
+
 ## Spans
 
 ```php
@@ -136,5 +149,29 @@ try {
 }
 ```
 
+In an HTTP request these spans become children of one server span with the request's method, route and outcome.
+The SDK opens it with the first span unless your code starts its own `Span::KIND_SERVER` span. A route
+from `ember_set_route()` also names that span. Without one, the span names the PHP script. A request without
+other spans has no trace. Keep it to 127 child spans: Ember drops larger traces.
+
+`new Ember\Mysqli(...)` in place of `new mysqli(...)` adds a span per query and prepared execution, with the
+verb, server and database, never SQL or parameters. For PDO and outgoing HTTP, pass the attributes yourself:
+
+```php
+use Ember\Span;
+
+$query = $tracer->startSpan('db.query', Span::KIND_CLIENT, [
+    'db.system.name' => 'postgresql', 'db.operation.name' => 'SELECT', 'db.namespace' => 'shop',
+    'server.address' => 'db.internal', 'server.port' => 5432,
+]);
+$call = $tracer->startSpan('payment.charge', Span::KIND_CLIENT, [
+    'http.request.method' => 'POST', 'url.scheme' => 'https', 'server.address' => 'pay.example.com',
+]);
+```
+
+Call `setStatus(Span::STATUS_ERROR)` on failures. Use fixed span names, never identifiers or URLs.
+
 End spans before request shutdown. With `open-telemetry/sdk` installed, use
 `new Ember\OpenTelemetry\SpanExporter(Ember\Client::current())` in a span processor and flush before shutdown.
+The SDK then opens no server span of its own. A valid `http.route` on the OpenTelemetry server span also names
+the HTTP event, unless `ember_set_route()` named one.

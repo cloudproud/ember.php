@@ -15,7 +15,7 @@ use UnexpectedValueException;
  */
 final class HttpObservation
 {
-    private const EVENT = [1 => 2, 2 => 0, 3 => 2, 5 => 0, 6 => 2, 7 => 2, 9 => 2, 10 => 2, 11 => 2,
+    private const EVENT = [1 => 2, 2 => 0, 3 => 2, 5 => 0, 6 => 2, 7 => 2, 8 => 0, 9 => 2, 10 => 2, 11 => 2,
         12 => 2, 13 => 2, 17 => 2];
     private const PART = [1 => 2, 2 => 0, 3 => 0, 4 => 2, 5 => 2, 6 => 0, 7 => 0, 8 => 0];
     private const PART_COUNT = 5;
@@ -48,6 +48,10 @@ final class HttpObservation
 
         [$path, $query, $header, $body, $response] = $e[9];
         ['status' => $status, 'size' => $size] = iterator_to_array(self::pairs('response', $response));
+        $unmatched = $e[8] ?? 0;
+        if ($unmatched !== 0 && ($unmatched !== 1 || ($status !== '404' && $status !== '405'))) {
+            throw new UnexpectedValueException('Invalid router miss');
+        }
         $body = self::part('body', $body);
         $encoding = $body[3] ?? 0;
         $cut = $body[6] ?? 0;
@@ -66,7 +70,8 @@ final class HttpObservation
 
         $obs = Pb::uint(1, 1) . Pb::str(2, $this->hash->id)
             . $this->identity(3, '#event_id', $e[1] ?? '') . Pb::uint(4, $e[2] ?? 0)
-            . Pb::str(5, 'http') . Pb::str(6, $operation) . Pb::str(8, $trace) . Pb::uint(10, $sampled)
+            . Pb::str(5, 'http') . Pb::str(6, $operation) . Pb::uint(7, $unmatched)
+            . Pb::str(8, $trace) . Pb::uint(10, $sampled)
             . $this->identity(11, '#request', $e[12] ?? '') . $this->identity(12, '#principal', $e[11] ?? '')
             . $this->identity(13, '#client_address', $e[10] ?? '') . $this->identity(14, '#actor', $e[17] ?? '');
         return $obs . Pb::str(15, (int) $status >= 100 && (int) $status <= 599 ? $status : '')

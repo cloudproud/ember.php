@@ -6,7 +6,8 @@ namespace Ember;
  * A minimal OpenTelemetry-style tracer: its ended spans go to Ember as OTLP in `Submission.traces`
  * (docs/contract.md, "Sensor submissions"), one instrumentation scope per tracer. A root span's trace ID is the
  * request's private Ember trace ID ({@see Client::requestId()}), so the spans join the request's events; without
- * one, each root starts a fresh trace. Get one with {@see Client::tracer()}.
+ * one, each root starts a fresh trace. In an HTTP request the root is one SERVER span: the first the service starts,
+ * else one the client opens with the request's method and route. Get a tracer with {@see Client::tracer()}.
  */
 final class Tracer
 {
@@ -41,7 +42,7 @@ final class Tracer
     }
 
     /**
-     * Starts a span, a child of $parent or else a root.
+     * Starts a span, a child of $parent, else of the request's SERVER span, else a root.
      *
      * @param int $kind one of the Span::KIND_* constants
      * @param int|null $start Unix nanoseconds, now when null
@@ -49,6 +50,8 @@ final class Tracer
     public function startSpan(string $name, int $kind = Span::KIND_INTERNAL, iterable $attributes = [],
         ?Span $parent = null, ?int $start = null): Span
     {
+        $root = $this->client->enterSpan($kind);
+        $parent = $parent ?? $root;
         if ($parent !== null) {
             $traceId = $parent->traceIdBinary();
             $parentId = $parent->spanIdBinary();
@@ -58,6 +61,9 @@ final class Tracer
             $parentId = '';
         }
         $span = new Span($this, $traceId, self::id(8), $parentId, $name, $kind, $start ?? self::now());
+        if ($parent === null && $kind === Span::KIND_SERVER) {
+            $this->client->setRoot($span);
+        }
         return $span->setAttributes($attributes);
     }
 

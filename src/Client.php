@@ -22,6 +22,11 @@ final class Client
     private const SIGNAL_REQUEST_END = 2;
     private const SIGNAL_DATABASE_CONNECTION = 3;
 
+    /** `http.route` as the trace mapping reads it */
+    private const ROUTE = '~^/[A-Za-z0-9_./{}:*$\[\]-]{0,127}$~D';
+    /** Spans the platform reads per request, the SERVER span included; it drops a larger trace whole. */
+    private const MAX_SPANS = 128;
+
     /** @var self|null the client of the request in progress */
     private static $current;
     /** @var int */
@@ -39,6 +44,18 @@ final class Client
     private $request;
     /** @var array|null $_SERVER as the server passed it, for an HTTP request: scripts may rewrite theirs */
     private $server;
+    /** @var string|null trusted template, '' for router miss, null without router knowledge */
+    private $route;
+    /** @var string|null the script PHP serves an HTTP request with; null for the command line and worker scopes */
+    private $script;
+    /** @var Span|null the SERVER span of the request, the default parent of its other spans */
+    private $root;
+    /** @var bool the client opened $root itself, so it also ends it */
+    private $ownsRoot = false;
+    /** @var bool another tracing SDK owns the request's SERVER span */
+    private $externalSpans = false;
+    /** @var int spans started in this request */
+    private $spans = 0;
     /** @var string */
     private $principal = '';
     /** @var string|null what {@see self::setActor()} set, over the configured actor key */
@@ -117,10 +134,26 @@ final class Client
      */
     public function start(): void
     {
+        $this->begin(false);
+    }
+
+    /**
+     * Start one explicit unit of work in a sequential worker. Pair with finish() or finishHttp().
+     * No process shutdown callbacks or output buffers. A PHP extension request cannot be subdivided.
+     */
+    public function startScope(): void
+    {
+        if (!$this->extension && self::$current === null) {
+            $this->begin(true);
+        }
+    }
+
+    private function begin(bool $scoped): void
+    {
         if ($this->started || !$this->config->enabled) {
             return;
         }
-        $this->guard(function () {
+        $this->guard(function () use ($scoped) {
             if (!$this->extension) {
                 $request = \bin2hex(\random_bytes(16));
                 if ($request === '00000000000000000000000000000000') {
@@ -130,13 +163,20 @@ final class Client
             }
             $this->started = true;
             self::$current = $this;
+            if (!$scoped && \PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && isset($_SERVER['REQUEST_METHOD'])) {
+                $this->script = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+            }
             if ($this->extension) {
                 $this->ended = true;
                 $this->atShutdown();
                 return;
             }
             $this->signal(self::SIGNAL_REQUEST_START);
-            if (\PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && isset($_SERVER['REQUEST_METHOD'])) {
+            if ($scoped) {
+                $this->ended = true;
+                return;
+            }
+            if ($this->script !== null) {
                 $this->server = $_SERVER;
                 \ob_start(function ($buffer, $phase) {
                     if (!($phase & \PHP_OUTPUT_HANDLER_CLEAN)) {
@@ -165,12 +205,30 @@ final class Client
      */
     public function finish(): void
     {
+        $this->complete(null, null);
+    }
+
+    /** End a worker HTTP scope with its own CGI variables, request body, status and response byte count. */
+    public function finishHttp(array $server, string $body, int $status, int $size): void
+    {
+        if (!$this->extension && $this->started && !$this->finished && $this->server === null) {
+            $this->server = $server;
+            $this->size = $size;
+            $this->complete($body, $status);
+        }
+    }
+
+    private function complete(?string $body, ?int $status): void
+    {
         if (!$this->started || $this->finished) {
             return;
         }
         $this->finished = true;
-        $this->guard(function () {
+        $this->guard(function () use ($body, $status) {
             try {
+                if ($this->ownsRoot) {
+                    $this->endRoot();
+                }
                 if ($this->server !== null) {
                     $size = $this->size;
                     if (!$this->ended) {
@@ -181,7 +239,7 @@ final class Client
                         }
                     }
                     $submission = Http::submission($this->server, $this->config, (string) $this->request,
-                        $this->principal, $this->actor, $size);
+                        $this->principal, $this->actor, $size, $this->route, $body, $status);
                     $submission === null ? self::$dropped++ : $this->send($submission);
                 }
                 $this->flush();
@@ -193,6 +251,7 @@ final class Client
                     \fclose($this->socket);
                 }
                 $this->socket = null;
+                $this->root = null;
                 if (self::$current === $this) {
                     self::$current = null;
                 }
@@ -211,6 +270,106 @@ final class Client
             return \ember_trace_id();
         }
         return $this->finished ? null : $this->request;
+    }
+
+    /**
+     * Accept only declared route templates that also fit the trace mapping. Never pass an actual URL. The request's
+     * SERVER span gets the same `http.route`.
+     */
+    public function setRoute(string $route): bool
+    {
+        if ($route !== '' && !\preg_match(self::ROUTE, $route)) {
+            return false;
+        }
+        if ($this->extension && \function_exists('ember_set_route')) {
+            \ember_set_route($route);
+        }
+        $this->route = $route;
+        if ($route !== '' && $this->root !== null) {
+            $this->root->setAttribute('http.route', $route);
+        }
+        return true;
+    }
+
+    /**
+     * Counts a span of the request and returns its default parent: the request's SERVER span, opened here when the
+     * service itself has none. A SERVER span the service starts first becomes that span ({@see self::setRoot()}).
+     *
+     * @internal for {@see Tracer}
+     */
+    public function enterSpan(int $kind): ?Span
+    {
+        $this->spans++;
+        if ($this->root === null && $kind !== Span::KIND_SERVER && $this->script !== null && !$this->externalSpans
+            && !$this->finished) {
+            $this->ownsRoot = true;
+            $method = \strtoupper((string) $_SERVER['REQUEST_METHOD']);
+            if (!\in_array($method, ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE'],
+                true)) {
+                $method = '_OTHER';
+            }
+            $start = $_SERVER['REQUEST_TIME_FLOAT'] ?? null;
+            $this->tracer()->startSpan($method, Span::KIND_SERVER, ['http.request.method' => $method], null,
+                $start !== null ? (int) ((float) $start * 1e9) : null);
+        }
+        return $this->root;
+    }
+
+    /** @internal for {@see Tracer}: the first SERVER span of the request heads its trace */
+    public function setRoot(Span $span): void
+    {
+        $this->root = $span;
+        if ((string) $this->route !== '') {
+            $span->setAttribute('http.route', $this->route);
+        }
+    }
+
+    /** @internal whether another automatic span still fits the request's trace, or there is no trace to add it to */
+    public function acceptsSpan(): bool
+    {
+        return !$this->finished && ($this->root !== null || ($this->script !== null && !$this->externalSpans))
+            && $this->spans + ($this->root === null ? 1 : 0) < self::MAX_SPANS;
+    }
+
+    /** @internal for {@see OpenTelemetry\SpanExporter}: its SERVER span replaces the one the client would open */
+    public function useExternalSpans(): void
+    {
+        $this->externalSpans = true;
+    }
+
+    /**
+     * The `http.route` of a SERVER span another tracing SDK declared $declared for, as the `http` event names it:
+     * the route set here wins, else $declared becomes the request's route, else the script.
+     *
+     * @internal for {@see OpenTelemetry\SpanExporter}
+     */
+    public function reconcileRoute(string $declared): string
+    {
+        if ($this->route === null && $declared !== '') {
+            $this->setRoute('/' . \ltrim($declared, '/'));
+        }
+        return $this->route ?? ($declared !== '' ? $declared : $this->scriptRoute());
+    }
+
+    private function scriptRoute(): string
+    {
+        return \preg_match(self::ROUTE, (string) $this->script) ? (string) $this->script : '';
+    }
+
+    /** Ends the SERVER span the client opened, with the route and outcome of the `http` event. */
+    private function endRoot(): void
+    {
+        $status = \http_response_code() ?: 200;
+        if ((string) $this->route === '' && ($this->route === null || ($status !== 404 && $status !== 405))
+            && $this->scriptRoute() !== '') {
+            $this->root->setAttribute('http.route', $this->scriptRoute());
+        }
+        $last = \error_get_last();
+        if ($status >= 500 || ($last !== null && \in_array($last['type'],
+            [\E_ERROR, \E_PARSE, \E_CORE_ERROR, \E_COMPILE_ERROR, \E_USER_ERROR], true))) {
+            $this->root->setStatus(Span::STATUS_ERROR);
+        }
+        $this->root->end();
     }
 
     /** Records the principal the script authenticated for this request; the last call wins. */
@@ -313,7 +472,8 @@ final class Client
         \register_shutdown_function(function () {
             \register_shutdown_function(function () {
                 $this->shutdown = true;
-                if ($this->ended) {
+                // PHP discards the buffers without ending them when a request exhausts its memory
+                if ($this->ended || \ob_get_level() <= $this->level) {
                     $this->finish();
                 }
             });

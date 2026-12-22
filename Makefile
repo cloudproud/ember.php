@@ -1,0 +1,37 @@
+.DEFAULT_GOAL := test
+RUNTIME_ASSETS := ember-proto.tar.gz ember-conformance-linux-amd64.tar.gz
+include runtime.mk
+
+PHP ?= php
+COMPOSER ?= composer
+RECEIVER := $(RUNTIME_DIR)/bin/ember-receiver
+PROTO := $(RUNTIME_DIR)/proto
+# PHP 8.2-8.4 need phpseclib for the worker's key wrapping.
+PURE_AUTOLOAD ?= $(CURDIR)/data/pure/vendor/autoload.php
+# The worker and its namespace need PHP 8.2; the rest of the SDK runs from 7.4.
+PURE := $(shell $(PHP) -r 'echo (int) (PHP_VERSION_ID >= 80200);')
+
+.PHONY: lint test test-sdk test-pure
+
+lint:
+	$(COMPOSER) validate --strict --no-check-publish
+	@set -e; for file in $$(find *.php bin src tests -type f $(if $(filter 0,$(PURE)),-not -path 'src/Pure/*' -not -name 'pure*' \
+	  -not -name queue.php -not -name http-vectors.php -not -name clock-server.php)); do $(PHP) -l "$$file" >/dev/null; done
+
+test: test-sdk $(if $(filter 1,$(PURE)),test-pure)
+
+test-sdk:
+	$(COMPOSER) dump-autoload --no-plugins --no-scripts --quiet
+	$(PHP) tests/scopes.php
+	$(PHP) tests/spans.php
+
+# The queue, the worker and the producer, against the platform's vectors and a local signed receiver. No FFI.
+test-pure: runtime $(PURE_AUTOLOAD)
+	$(PHP) tests/http-vectors.php "$(PROTO)" "$(PURE_AUTOLOAD)"
+	$(PHP) tests/queue.php "$(PURE_AUTOLOAD)"
+	PURE_AUTOLOAD="$(PURE_AUTOLOAD)" $(PHP) -d zend.exception_ignore_args=1 tests/pure-platform.php "$(PROTO)"
+	$(PHP) -d zend.exception_ignore_args=1 -d memory_limit=128M tests/pure.php "$(RECEIVER)" "$(PURE_AUTOLOAD)"
+
+$(CURDIR)/data/pure/vendor/autoload.php:
+	mkdir -p data/pure
+	$(COMPOSER) --working-dir=data/pure require --quiet --no-interaction --no-plugins --no-scripts 'phpseclib/phpseclib:^3.0.49'

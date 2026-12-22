@@ -210,3 +210,13 @@ End spans before request shutdown. With `open-telemetry/sdk` installed, use
 `new Ember\OpenTelemetry\SpanExporter(Ember\Client::current())` in a span processor and flush before shutdown.
 The SDK then opens no server span of its own. A valid `http.route` on the OpenTelemetry server span also names
 the HTTP event, unless `ember_set_route()` named one.
+
+## Test
+
+With PHP 7.4 or later, Composer, Make and curl on Linux:
+
+```sh
+make lint test
+```
+
+PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`.

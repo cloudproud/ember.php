@@ -1,0 +1,14 @@
+/data/
+/vendor/
+/composer.lock
+/auth.json
+.env
+.env.*
+*.key
+*.pem
+__pycache__/
+/ext/*
+!/ext/config.m4
+!/ext/*.c
+!/ext/*.h
+/ext/config.h

@@ -221,3 +221,10 @@ make lint test
 ```
 
 PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`.
+
+`make runtime` runs automatically. It verifies the [Ember runtime](https://github.com/cloudproud/ember.runtime/releases)
+assets pinned by `runtime.version` and `runtime.sha256`. Update them with `make runtime-update VERSION=vX.Y.Z`, which
+needs Cosign, and commit both files.
+
+Pushing a `vX.Y.Z` tag creates the GitHub release once the tests pass. It attaches the pinned runtime's
+`libember_native-linux-amd64.so` and `SHA256SUMS`.

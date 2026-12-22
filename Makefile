@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := test
-RUNTIME_ASSETS := ember-proto.tar.gz ember-conformance-linux-amd64.tar.gz
+RUNTIME_ASSETS := libember_native-linux-amd64.so ember-proto.tar.gz ember-conformance-linux-amd64.tar.gz
 include runtime.mk
 
 PHP ?= php
@@ -11,7 +11,12 @@ PURE_AUTOLOAD ?= $(CURDIR)/data/pure/vendor/autoload.php
 # The worker and its namespace need PHP 8.2; the rest of the SDK runs from 7.4.
 PURE := $(shell $(PHP) -r 'echo (int) (PHP_VERSION_ID >= 80200);')
 
-.PHONY: lint test test-sdk test-pure
+.PHONY: package lint test test-sdk test-pure
+
+# The library for native delivery that a release attaches (README.md, "Native standalone delivery").
+package: runtime
+	mkdir -p data/dist
+	cp "$(RUNTIME_DIR)/libember_native-linux-amd64.so" data/dist/
 
 lint:
 	$(COMPOSER) validate --strict --no-check-publish

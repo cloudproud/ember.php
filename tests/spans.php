@@ -28,6 +28,9 @@ foreach ([
     'own server span' => ['ember_set_route("/orders/{id}"); $s = $t->startSpan("mine", Ember\Span::KIND_SERVER); $s->end();',
         '/orders/{id}', 0],
 ] as $name => [$code, $route, $status]) {
+    if ($name === 'out of memory' && PHP_VERSION_ID < 80000) {
+        continue; // some builds of PHP 7.4's web server exit when a script runs out of memory, without the SDK too
+    }
     $server->run($start . $code);
     $capture = $agent->capture();
     $root = root($capture['spans']);

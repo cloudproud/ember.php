@@ -31,3 +31,12 @@ jobs:
           tools: composer:v2
           coverage: none
       - run: make lint test
+      - if: github.ref_type == 'tag' && matrix.php == '8.5'
+        run: make package
+      - if: github.ref_type == 'tag' && matrix.php == '8.5'
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: data/dist/*.so
+          if-no-files-found: error
+          compression-level: 0

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ember\Pure;
 
+use Ember\Protobuf as Pb;
 use UnexpectedValueException;
 
 /**
@@ -113,6 +114,18 @@ final class HttpText
     {
         return strlen($text) <= 17 && preg_match('/^-?(0|[1-9][0-9]*)(?:\.([0-9]+))?$/D', $text, $m)
             && strlen($m[1]) + strlen($m[2] ?? '') <= 15 ? (float) $text : null;
+    }
+
+    /** The encoded NumberBucket of detect::sketch::bucket; null for NaN and infinities. */
+    public static function bucket(float $x): ?string
+    {
+        if (!is_finite($x)) {
+            return null;
+        }
+        $sign = abs($x) < 1e-9 ? 0 : ($x <=> 0);
+        $index = $sign ? (int) ceil(log(abs($x)) / log(1.02)) : 0;
+        return Pb::uint(1, ($sign << 1) ^ ($sign >> 31)) . Pb::uint(2, ($index << 1) ^ ($index >> 31))
+            . Pb::uint(3, (int) ($x === floor($x)));
     }
 
     /** Rust's f64 Display uses shortest round-tripping digits, always in decimal notation. */

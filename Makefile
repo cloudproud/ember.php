@@ -28,6 +28,7 @@ test-sdk:
 # The queue, the worker and the producer, against the platform's vectors and a local signed receiver. No FFI.
 test-pure: runtime $(PURE_AUTOLOAD)
 	$(PHP) tests/http-vectors.php "$(PROTO)" "$(PURE_AUTOLOAD)"
+	$(PHP) tests/pure-attributes.php "$(PROTO)"
 	$(PHP) tests/queue.php "$(PURE_AUTOLOAD)"
 	PURE_AUTOLOAD="$(PURE_AUTOLOAD)" $(PHP) -d zend.exception_ignore_args=1 tests/pure-platform.php "$(PROTO)"
 	$(PHP) -d zend.exception_ignore_args=1 -d memory_limit=128M tests/pure.php "$(RECEIVER)" "$(PURE_AUTOLOAD)"

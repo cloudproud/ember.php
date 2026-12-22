@@ -42,7 +42,7 @@ try {
     expect($client->backend() === 'php', 'Pure PHP opt-in');
     $client->start();
     $request = $client->requestId();
-    $client->tracer()->startSpan($marker, attributes: ['test' => $marker, 'count' => 12])->end();
+    $client->tracer()->startSpan('checkout.load', attributes: ['test' => $marker, 'count' => 12])->end();
     $client->flush();
     $client->databaseConnection(91, 'DB.Example.:3306');
     $submission = Http::submission(['REQUEST_URI' => '/index.php?item=' . $marker,

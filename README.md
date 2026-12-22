@@ -176,7 +176,8 @@ $call = $tracer->startSpan('payment.charge', Span::KIND_CLIENT, [
 ]);
 ```
 
-Call `setStatus(Span::STATUS_ERROR)` on failures. Use fixed span names, never identifiers or URLs.
+Call `setStatus(Span::STATUS_ERROR)` on failures. Use fixed span names, never identifiers, user input or URLs: Ember shows
+the name of an internal span as readable text.
 
 ### Background jobs
 

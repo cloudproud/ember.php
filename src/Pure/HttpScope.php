@@ -269,11 +269,8 @@ final class HttpScope
                     $field .= Pb::bytes(10, $grams);
                 }
                 $x = $type === 2 ? (float) $value : HttpText::decimal($text);
-                if ($x !== null) {
-                    $sign = abs($x) < 1e-9 ? 0 : ($x <=> 0);
-                    $index = $sign ? (int) ceil(log(abs($x)) / log(1.02)) : 0;
-                    $field .= Pb::bytes(11, Pb::uint(1, ($sign << 1) ^ ($sign >> 31))
-                        . Pb::uint(2, ($index << 1) ^ ($index >> 31)) . Pb::uint(3, (int) ($x === floor($x))));
+                if ($x !== null && ($bucket = HttpText::bucket($x)) !== null) {
+                    $field .= Pb::bytes(11, $bucket);
                 }
             }
         }

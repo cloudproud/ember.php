@@ -142,7 +142,7 @@ final class Traces
             || ($s[7] ?? 0) < 0 || ($s[8] ?? 0) < 0) {
             throw new UnexpectedValueException('Invalid OTLP span');
         }
-        [$attributes, $dropped, $peer] = $this->attributes($s[9] ?? [], '#span.', 15, $kind === 3);
+        [$attributes, $dropped, $peer] = $this->attributes($s[9] ?? [], '#span.', 15, $kind);
         $out = Pb::uint(1, 1) . Pb::bytes(2, $this->hash->id) . Pb::bytes(3, $s[1]) . Pb::bytes(4, $s[2])
             . ($parent === '' ? '' : Pb::bytes(5, $parent)) . Pb::uint(6, $s[16] ?? 0) . Pb::uint(7, $kind)
             . Pb::fixed64(8, $s[7] ?? 0) . Pb::fixed64(9, $s[8] ?? 0) . Pb::uint(10, $status[3] ?? 0)
@@ -177,6 +177,9 @@ final class Traces
         if ($peer) {
             $out .= $this->peer($peer);
         }
+        if ($kind === 1) {
+            $out .= Pb::str(25, self::readableName($name));
+        }
         self::checkSize($out, $budget);
         return $out;
     }
@@ -188,8 +191,85 @@ final class Traces
         }
     }
 
-    /** @return array{string, int, array} encoded attributes (field 0: validate only), dropped, CLIENT selectors */
-    private function attributes(array $items, string $domain, int $field, bool $client = false): array
+    /** detect::otlp::readable_name: identifier-like words become placeholders; empty when the name is not readable. */
+    private static function readableName(string $name): string
+    {
+        $valid = static fn (string $s): bool => \preg_match('~^[A-Za-z0-9_./{}:*$[\]() -]{1,128}$~D', $s)
+            && !\str_contains($s, '://');
+        if (!$valid($name)) {
+            return '';
+        }
+        $name = \preg_replace_callback('/[A-Za-z0-9_-]+/', static fn (array $m): string => HttpText::name($m[0]), $name);
+        return $valid($name) ? $name : '';
+    }
+
+    /** detect::otlp::measurement: response values in a closed set or range, so no client text passes under their key. */
+    private static function measurement(int $kind, string $key, string $text): bool
+    {
+        return match ($key) {
+            'http.response.status_code', 'http.status_code' => (bool) \preg_match('/^[1-5][0-9]{2}$/D', $text),
+            'http.response.body.size' => $kind === 2 && \preg_match('/^(?:0|[1-9][0-9]{0,14})$/D', $text),
+            'url.scheme' => \in_array($text, ['http', 'https', 'ws', 'wss'], true),
+            'network.protocol.version' => \in_array($text, ['1.0', '1.1', '2', '2.0', '3', '3.0'], true),
+            default => false,
+        };
+    }
+
+    /** Fields 3-8 of a RedactedAttribute that is not readable: its hash and traits; of a secret, type and length only. */
+    private function hidden(string $domain, string $key, ?array $value): string
+    {
+        $text = $number = null;
+        switch ($value ? \array_key_first($value) : null) {
+            case null:
+                $type = 4;
+                break;
+            case 1:
+                $type = 1;
+                $text = $value[1];
+                $number = HttpText::decimal($text);
+                break;
+            case 2:
+                $type = 3;
+                $text = $value[2] ? 'true' : 'false';
+                break;
+            case 3:
+                $type = 2;
+                $text = (string) $value[3];
+                $number = (float) $value[3];
+                break;
+            case 4:
+                $type = 2;
+                $number = \unpack('e', \pack('P', $value[4]))[1];
+                $text = match (true) {
+                    \is_finite($number) => HttpText::number($number),
+                    \is_nan($number) => 'NaN',
+                    default => $number < 0 ? '-inf' : 'inf',
+                };
+                break;
+            case 5:
+                $type = 6;
+                break;
+            case 6:
+                $type = 5;
+                break;
+            default: // bytes and string table references have no type
+                $type = 0;
+        }
+        $traits = Pb::uint(4, $type);
+        $length = Pb::uint(6, $text === null ? 0 : \mb_strlen($text, 'UTF-8'));
+        if (HttpText::secret($key)) {
+            return $traits . Pb::uint(5, 1) . $length;
+        }
+        $bucket = $number === null ? null : HttpText::bucket($number);
+        return Pb::bytes(3, $this->hash->value($domain . $key, OtlpValue::text($value))) . $traits . $length
+            . Pb::str(7, HttpText::shape($text ?? '')) . ($bucket === null ? '' : Pb::bytes(8, $bucket));
+    }
+
+    /**
+     * @param ?int $kind the span's kind for span attributes, null for those of events, links and resources
+     * @return array{string, int, array} encoded attributes (field 0: validate only), dropped, CLIENT selectors
+     */
+    private function attributes(array $items, string $domain, int $field, ?int $kind = null): array
     {
         $out = '';
         $kept = 0;
@@ -198,21 +278,21 @@ final class Traces
         foreach ($items as $item) {
             [$key, $value] = OtlpValue::attribute($item);
             // Graph identities use the full list, including attributes beyond the cap. A repeated key is absent.
-            if ($client && \in_array($key, self::PEER, true)) {
+            if ($kind === 3 && \in_array($key, self::PEER, true)) {
                 $peer[$key] = \array_key_exists($key, $peer) ? null : $value;
             }
             if (!$field || $kept === self::MAX_ITEMS || \strlen($key) > 256) {
                 continue;
             }
             ++$kept;
-            $text = $value[1] ?? null;
-            $attribute = Pb::str(1, $key);
-            if ($text !== null && \strlen($text) <= 256 && !\str_contains($text, "\0") && \in_array($key, $readable, true)) {
-                $attribute .= Pb::bytes(2, $text); // optional string: presence matters even when empty
-            } else {
-                $attribute .= Pb::bytes(3, $this->hash->value($domain . $key, OtlpValue::text($value)));
-            }
-            $out .= Pb::bytes($field, $attribute);
+            $string = $value[1] ?? null;
+            $text = $string ?? (isset($value[3]) ? (string) $value[3] : null);
+            $shown = ($string !== null && \strlen($string) <= 256 && !\str_contains($string, "\0")
+                && \in_array($key, $readable, true))
+                || ($kind !== null && $text !== null && self::measurement($kind, $key, $text));
+            // Field 2 is an optional string: presence matters even when empty.
+            $out .= Pb::bytes($field, Pb::str(1, $key)
+                . ($shown ? Pb::bytes(2, $text) : $this->hidden($domain, $key, $value)));
         }
         return [$out, \count($items) - $kept, $peer];
     }

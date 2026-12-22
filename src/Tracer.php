@@ -7,7 +7,8 @@ namespace Ember;
  * (docs/contract.md, "Sensor submissions"), one instrumentation scope per tracer. A root span's trace ID is the
  * request's private Ember trace ID ({@see Client::requestId()}), so the spans join the request's events; without
  * one, each root starts a fresh trace. In an HTTP request the root is one SERVER span: the first the service starts,
- * else one the client opens with the request's method and route. Get a tracer with {@see Client::tracer()}.
+ * else one the client opens with the request's method and route. Outside HTTP a root with the attribute `ember.job`,
+ * the static name of a job, heads the spans started until it ends. Get a tracer with {@see Client::tracer()}.
  */
 final class Tracer
 {
@@ -42,7 +43,7 @@ final class Tracer
     }
 
     /**
-     * Starts a span, a child of $parent, else of the request's SERVER span, else a root.
+     * Starts a span, a child of $parent, else of the request's SERVER span or the job's span, else a root.
      *
      * @param int $kind one of the Span::KIND_* constants
      * @param int|null $start Unix nanoseconds, now when null
@@ -61,10 +62,11 @@ final class Tracer
             $parentId = '';
         }
         $span = new Span($this, $traceId, self::id(8), $parentId, $name, $kind, $start ?? self::now());
-        if ($parent === null && $kind === Span::KIND_SERVER) {
+        $span->setAttributes($attributes);
+        if ($parent === null && ($kind === Span::KIND_SERVER || $span->isJob())) {
             $this->client->setRoot($span);
         }
-        return $span->setAttributes($attributes);
+        return $span;
     }
 
     /** @internal {@see Span::end()} */

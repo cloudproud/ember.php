@@ -13,6 +13,8 @@ use UnexpectedValueException;
 final class Queue
 {
     public const SLOTS = 256;
+    /** Events and spans one sealed batch holds, with room for the database bindings of every slot. */
+    public const MAX_BATCH = 4096 - self::SLOTS;
     private const MAX_AGE = 900;
     private const HEADER = 24; // time, pid, private request id
     private const MAX_BOX = Client::MAX_SUBMISSION + self::HEADER + SODIUM_CRYPTO_BOX_SEALBYTES;
@@ -157,8 +159,11 @@ final class Queue
         int &$dropped): array
     {
         $items = [];
+        $spans = 0;
         $start = random_int(0, self::SLOTS - 1);
-        for ($i = 0; $i < self::SLOTS && count($items) + $dropped < $limit && hrtime(true) < $until; ++$i) {
+        // An export's spans are known only once it is taken: leave room for one more, two full traces of the SDK.
+        for ($i = 0; $i < self::SLOTS && count($items) + $dropped < $limit && $spans <= self::MAX_BATCH - 1024
+            && hrtime(true) < $until; ++$i) {
             $slot = self::lock($dir . '/' . (($start + $i) % self::SLOTS));
             if (!$slot) {
                 continue;
@@ -182,7 +187,7 @@ final class Queue
                 if ($plain === false) {
                     throw new UnexpectedValueException('Invalid queue ciphertext');
                 }
-                $items[] = self::capture($plain);
+                $items[] = self::capture($plain, $spans);
             } catch (UnexpectedValueException | \SodiumException $e) {
                 ++$dropped;
             } finally {
@@ -194,7 +199,7 @@ final class Queue
         return $items;
     }
 
-    private static function capture(#[\SensitiveParameter] string $plain): string
+    private static function capture(#[\SensitiveParameter] string $plain, int &$spans): string
     {
         [, $at, $pid] = unpack('N2', $plain);
         $request = bin2hex(substr($plain, 8, 16));
@@ -214,6 +219,7 @@ final class Queue
                 return Pb::bytes(1, $data . Pb::bytes(13, $process));
             }
         } elseif ($tag === 4) {
+            $spans += self::spans($data);
             return Pb::bytes(2, Pb::bytes(1, $data) . Pb::str(2, $request) . Pb::bytes(3, $process));
         } elseif ($tag === 3) {
             $signal = Wire::one($data, [1 => 0, 2 => 2, 3 => 0, 4 => 2]);
@@ -223,5 +229,19 @@ final class Queue
             }
         }
         throw new UnexpectedValueException('Invalid queue item');
+    }
+
+    /** ExportTraceServiceRequest.resource_spans.scope_spans.spans; the producer validates the export. */
+    private static function spans(#[\SensitiveParameter] string $otlp): int
+    {
+        $count = 0;
+        foreach (Wire::fields($otlp) as [$tag, , $resource]) {
+            foreach ($tag === 1 && is_string($resource) ? Wire::fields($resource) : [] as [$tag, , $scope]) {
+                foreach ($tag === 2 && is_string($scope) ? Wire::fields($scope) : [] as [$tag]) {
+                    $count += (int) ($tag === 2);
+                }
+            }
+        }
+        return $count;
     }
 }

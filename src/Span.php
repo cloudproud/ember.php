@@ -129,6 +129,18 @@ final class Span
         $this->tracer->ended($this);
     }
 
+    /** @internal whether the span names a background job, which has no HTTP route */
+    public function isJob(): bool
+    {
+        return isset($this->attributes['ember.job']);
+    }
+
+    /** @internal */
+    public function hasEnded(): bool
+    {
+        return $this->end !== null;
+    }
+
     /** @internal the encoded OTLP Span */
     public function encode(): string
     {

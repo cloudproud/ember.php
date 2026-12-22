@@ -164,7 +164,7 @@ final class Producer
                         $spans = [];
                         foreach ($this->traces->split($trace[1] ?? '', $trace[2] ?? '') as $span) {
                             $expanded += strlen($span[0]) + strlen($span[1]) + strlen($span[2]);
-                            if ($expanded > 8 << 20 || count($spans) + $ordinal >= 4096 - Queue::SLOTS
+                            if ($expanded > 8 << 20 || count($spans) + $ordinal >= Queue::MAX_BATCH
                                 || hrtime(true) >= $until) {
                                 throw new UnexpectedValueException('Span budget exceeded');
                             }

@@ -57,7 +57,7 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    ```
 
    A scheduler can instead call `(new Ember\Pure\Worker($dir, $keyFile, 'shop'))->runOnce()`. It attempts
-   one batch (default 4,000 ms budget, 64 queued submissions, 1 MiB); overlapping drains skip. `accepted`
+   one batch (default 4,000 ms budget, 64 queued submissions, 1 MiB or about 3,000 spans); overlapping drains skip. `accepted`
    counts submissions acknowledged by Ember, `dropped` counts consumed losses, `reason` describes the run
    and `lastSuccess` is the last acknowledgement in Unix seconds or `null`. A new worker registers a new
    instance when it has work. Reuse a worker for frequent drains; respect enrollment limits.
@@ -152,7 +152,8 @@ try {
 In an HTTP request these spans become children of one server span with the request's method, route and outcome.
 The SDK opens it with the first span unless your code starts its own `Span::KIND_SERVER` span. A route
 from `ember_set_route()` also names that span. Without one, the span names the PHP script. A request without
-other spans has no trace. Keep it to 127 child spans: Ember drops larger traces.
+other spans has no trace. `Ember\Mysqli` stops adding spans at 512 per request or job. Ember keeps the shape of
+the first 128 of a larger trace and compares the kinds of all of them.
 
 `new Ember\Mysqli(...)` in place of `new mysqli(...)` adds a span per query and prepared execution, with the
 verb, server and database, never SQL or parameters. For PDO and outgoing HTTP, pass the attributes yourself:
@@ -170,6 +171,34 @@ $call = $tracer->startSpan('payment.charge', Span::KIND_CLIENT, [
 ```
 
 Call `setStatus(Span::STATUS_ERROR)` on failures. Use fixed span names, never identifiers or URLs.
+
+### Background jobs
+
+A command-line worker names each job with the attribute `ember.job` when it starts the job's span. Ember then
+learns the job as an activity of its own, like a route:
+
+```php
+use Ember\Span;
+
+while ($message = $queue->receive()) {
+    $client = new Ember\Client();
+    $client->startScope();
+    $job = $client->tracer('worker')->startSpan('invoice.send', Span::KIND_CONSUMER, ['ember.job' => 'invoice.send']);
+    try {
+        sendInvoice($message);
+    } catch (Throwable $e) {
+        $job->setStatus(Span::STATUS_ERROR);
+        throw $e;
+    } finally {
+        $job->end();
+        $client->finish();
+    }
+}
+```
+
+Use `KIND_CONSUMER` for queued work and `KIND_INTERNAL` for commands and scheduled tasks. The name is fixed text of
+1 to 128 characters from `A-Za-z0-9_./{}:*$[]-`, never an identifier or argument. Spans started before the job's span
+ends become its children, `Ember\Mysqli` statements included. In an HTTP request the span stays a child of the request.
 
 End spans before request shutdown. With `open-telemetry/sdk` installed, use
 `new Ember\OpenTelemetry\SpanExporter(Ember\Client::current())` in a span processor and flush before shutdown.

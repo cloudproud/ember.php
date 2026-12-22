@@ -24,8 +24,8 @@ final class Client
 
     /** `http.route` as the trace mapping reads it */
     private const ROUTE = '~^/[A-Za-z0-9_./{}:*$\[\]-]{0,127}$~D';
-    /** Spans the platform reads per request, the SERVER span included; it drops a larger trace whole. */
-    private const MAX_SPANS = 128;
+    /** Automatic spans stop once a request or job has this many, its root included: a loop must not flood it. */
+    private const MAX_SPANS = 512;
 
     /** @var self|null the client of the request in progress */
     private static $current;
@@ -48,13 +48,13 @@ final class Client
     private $route;
     /** @var string|null the script PHP serves an HTTP request with; null for the command line and worker scopes */
     private $script;
-    /** @var Span|null the SERVER span of the request, the default parent of its other spans */
+    /** @var Span|null the SERVER span of the request or the span of the job, the default parent of other spans */
     private $root;
     /** @var bool the client opened $root itself, so it also ends it */
     private $ownsRoot = false;
     /** @var bool another tracing SDK owns the request's SERVER span */
     private $externalSpans = false;
-    /** @var int spans started in this request */
+    /** @var int spans started in this request or job */
     private $spans = 0;
     /** @var string */
     private $principal = '';
@@ -285,20 +285,22 @@ final class Client
             \ember_set_route($route);
         }
         $this->route = $route;
-        if ($route !== '' && $this->root !== null) {
+        if ($route !== '' && $this->root !== null && !$this->root->isJob()) {
             $this->root->setAttribute('http.route', $route);
         }
         return true;
     }
 
     /**
-     * Counts a span of the request and returns its default parent: the request's SERVER span, opened here when the
-     * service itself has none. A SERVER span the service starts first becomes that span ({@see self::setRoot()}).
+     * Counts a span and returns its default parent: the span of the job in progress, else the request's SERVER span,
+     * opened here when the service itself has none. A SERVER or job span the service starts first becomes that parent
+     * ({@see self::setRoot()}).
      *
      * @internal for {@see Tracer}
      */
     public function enterSpan(int $kind): ?Span
     {
+        $this->leaveJob();
         $this->spans++;
         if ($this->root === null && $kind !== Span::KIND_SERVER && $this->script !== null && !$this->externalSpans
             && !$this->finished) {
@@ -315,18 +317,28 @@ final class Client
         return $this->root;
     }
 
-    /** @internal for {@see Tracer}: the first SERVER span of the request heads its trace */
+    /** @internal for {@see Tracer}: the first SERVER span of the request, or a job's span, heads its trace */
     public function setRoot(Span $span): void
     {
         $this->root = $span;
-        if ((string) $this->route !== '') {
+        if ((string) $this->route !== '' && !$span->isJob()) {
             $span->setAttribute('http.route', $this->route);
+        }
+    }
+
+    /** A worker can run several jobs under one client: once a job's span ended, the next root heads its own trace. */
+    private function leaveJob(): void
+    {
+        if ($this->root !== null && $this->root->isJob() && $this->root->hasEnded()) {
+            $this->root = null;
+            $this->spans = 0;
         }
     }
 
     /** @internal whether another automatic span still fits the request's trace, or there is no trace to add it to */
     public function acceptsSpan(): bool
     {
+        $this->leaveJob();
         return !$this->finished && ($this->root !== null || ($this->script !== null && !$this->externalSpans))
             && $this->spans + ($this->root === null ? 1 : 0) < self::MAX_SPANS;
     }

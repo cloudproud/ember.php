@@ -8,7 +8,7 @@ use Ember\Protobuf as Pb;
 use RuntimeException;
 use Throwable;
 
-/** A scheduled PHP sender. Never construct or drain it inside a captured request. */
+/** A scheduled PHP sender. Never drain it inside a visitor's request. */
 final class Worker
 {
     private ?Platform $platform = null;

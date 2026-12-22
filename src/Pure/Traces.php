@@ -20,7 +20,7 @@ final class Traces
     private const MAX_ITEM = 512 << 10;
     private const MAX_ITEMS = 128; // Per attribute, event or link list.
     private const READABLE = [
-        '#span.' => ['http.route', 'http.request.method', 'http.method', 'db.system.name', 'db.system',
+        '#span.' => ['ember.job', 'http.route', 'http.request.method', 'http.method', 'db.system.name', 'db.system',
             'db.operation.name', 'db.operation', 'rpc.system.name', 'rpc.system'],
         '#resource.' => ['service.name'],
     ];

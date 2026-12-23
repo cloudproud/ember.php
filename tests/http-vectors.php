@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 use Ember\Protobuf as Pb;
 use Ember\Pure\Producer;
+use Ember\Pure\Redaction;
 use Ember\Pure\Wire;
 
 require __DIR__ . '/support.php';
@@ -70,7 +71,8 @@ function sorted(array $value): array
 
 $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 3072]);
 $producer = new Producer(Pb::str(1, '018e8a56-45dd-78e1-b18b-c3d41584c76c') . Pb::str(2, '018e8a56-45dd-78e1-b18b-c3d41584c76b')
-    . Pb::bytes(3, random_bytes(32)) . Pb::str(4, openssl_pkey_get_details($key)['key']) . Pb::uint(5, 1));
+    . Pb::bytes(3, random_bytes(32)) . Pb::str(4, openssl_pkey_get_details($key)['key']) . Pb::uint(5, 1),
+    new Redaction('!*')); // keeps secret fields too, so the evidence is the event
 $agent = new Agent();
 $server = $ini = null;
 $passed = $dropped = 0;

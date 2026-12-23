@@ -27,12 +27,12 @@ final class Traces
     private const PEER = ['server.address', 'server.port', 'net.peer.name', 'net.peer.port', 'url.scheme',
         'db.system.name', 'db.system', 'db.namespace', 'db.name'];
 
-    public function __construct(private readonly Hashes $hash)
+    public function __construct(private readonly Hashes $hash, private readonly Redaction $redaction = new Redaction())
     {
     }
 
     /** @return Generator<int, array{string, string, string}> RedactedSpan without resource, RedactedResource,
-     *         and the original single-span ResourceSpans for sealing. Discard the export on failure.
+     *         and the single-span ResourceSpans to seal, without its secrets. Discard the export on failure.
      */
     public function split(string $otlp, string $request): Generator
     {
@@ -51,24 +51,29 @@ final class Traces
             }
             // Either context may follow the spans. Keep the original submessages, including presence of empties.
             $rs = self::message($group, [1 => 2, 2 => 'list', 3 => 'text']);
-            $resource = $this->resource($rs[1] ?? '');
-            $head = isset($rs[1]) ? Pb::bytes(1, $rs[1]) : '';
+            $context = $this->redaction->resource($rs[1] ?? '');
+            $resource = $this->resource($context);
+            $head = isset($rs[1]) ? Pb::bytes(1, $this->redaction->resource($context, true)) : '';
             $tail = Pb::str(3, $rs[3] ?? '');
             foreach ($rs[2] ?? [] as $scopeSpans) {
                 $ss = self::message($scopeSpans, [1 => 2, 2 => 'list', 3 => 'text']);
-                $scope = self::message($ss[1] ?? '', [1 => 'text', 2 => 'text', 3 => 'list', 4 => 0]);
+                $context = $this->redaction->scope($ss[1] ?? '');
+                $scope = self::message($context, [1 => 'text', 2 => 'text', 3 => 'list', 4 => 0]);
                 foreach ($scope[3] ?? [] as $item) {
                     OtlpValue::attribute($item);
                 }
-                $before = isset($ss[1]) ? Pb::bytes(1, $ss[1]) : '';
+                $before = isset($ss[1]) ? Pb::bytes(1, $this->redaction->scope($context, true)) : '';
                 $after = Pb::str(3, $ss[3] ?? '');
                 foreach ($ss[2] ?? [] as $span) {
                     if (++$count > self::MAX_SPANS) {
                         throw new UnexpectedValueException('Too many OTLP spans');
                     }
-                    $raw = $head . Pb::bytes(2, $before . Pb::bytes(2, $span) . $after) . $tail;
-                    $context = \strlen($raw) + \strlen($resource);
+                    $span = $this->redaction->span($span);
+                    $context = \strlen($head) + \strlen($before) + \strlen($span) + \strlen($after) + \strlen($tail)
+                        + \strlen($resource);
                     $redacted = $this->span($span, $requestField, self::MAX_ITEM - $context);
+                    $raw = $head . Pb::bytes(2, $before . Pb::bytes(2, $this->redaction->span($span, true)) . $after)
+                        . $tail;
                     $size += $context + \strlen($redacted);
                     if ($size > self::MAX_EXPANDED) {
                         throw new UnexpectedValueException('Trace export expansion limit exceeded');
@@ -203,10 +208,22 @@ final class Traces
         return $valid($name) ? $name : '';
     }
 
-    /** detect::otlp::measurement: response values in a closed set or range, so no client text passes under their key. */
-    private static function measurement(int $kind, string $key, string $text): bool
+    private static function selector(string $domain, string $key, string $text): bool
     {
-        return match ($key) {
+        return \strlen($text) <= 256 && !\str_contains($text, "\0")
+            && \in_array($key, self::READABLE[$domain] ?? [], true);
+    }
+
+    /** detect::otlp::readable: structure that names what a trace is, which no redaction rule removes. */
+    public static function readable(string $domain, ?int $kind, string $key, string $text): bool
+    {
+        return self::selector($domain, $key, $text) || self::measurement($kind, $key, $text);
+    }
+
+    /** detect::otlp::measurement: response values in a closed set or range, so no client text passes under their key. */
+    private static function measurement(?int $kind, string $key, string $text): bool
+    {
+        return $kind !== null && match ($key) {
             'http.response.status_code', 'http.status_code' => (bool) \preg_match('/^[1-5][0-9]{2}$/D', $text),
             'http.response.body.size' => $kind === 2 && \preg_match('/^(?:0|[1-9][0-9]{0,14})$/D', $text),
             'url.scheme' => \in_array($text, ['http', 'https', 'ws', 'wss'], true),
@@ -274,7 +291,6 @@ final class Traces
         $out = '';
         $kept = 0;
         $peer = [];
-        $readable = self::READABLE[$domain] ?? [];
         foreach ($items as $item) {
             [$key, $value] = OtlpValue::attribute($item);
             // Graph identities use the full list, including attributes beyond the cap. A repeated key is absent.
@@ -287,9 +303,8 @@ final class Traces
             ++$kept;
             $string = $value[1] ?? null;
             $text = $string ?? (isset($value[3]) ? (string) $value[3] : null);
-            $shown = ($string !== null && \strlen($string) <= 256 && !\str_contains($string, "\0")
-                && \in_array($key, $readable, true))
-                || ($kind !== null && $text !== null && self::measurement($kind, $key, $text));
+            $shown = ($string !== null && self::selector($domain, $key, $string))
+                || ($text !== null && self::measurement($kind, $key, $text));
             // Field 2 is an optional string: presence matters even when empty.
             $out .= Pb::bytes($field, Pb::str(1, $key)
                 . ($shown ? Pb::bytes(2, $text) : $this->hidden($domain, $key, $value)));

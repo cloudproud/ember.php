@@ -27,9 +27,6 @@ final class HttpObservation
     /** Encoded Event to encoded Observation. The sender handles the optional process stamp separately. */
     public function observe(#[\SensitiveParameter] string $event): string
     {
-        if (strlen($event) > Client::MAX_SUBMISSION + 16) {
-            throw new UnexpectedValueException('Oversize HTTP event');
-        }
         $e = self::message($event, self::EVENT, 9);
         $trace = $e[3] ?? '';
         $sampled = $e[5] ?? 0;

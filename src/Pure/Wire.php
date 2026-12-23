@@ -57,10 +57,10 @@ final class Wire
     }
 
     /** @param array<int,int> $types Expected wire types for singular fields. */
-    public static function one(#[\SensitiveParameter] string $bytes, array $types): array
+    public static function one(#[\SensitiveParameter] string $bytes, array $types, int $max = 4096): array
     {
         $out = [];
-        foreach (self::fields($bytes) as [$tag, $type, $value]) {
+        foreach (self::fields($bytes, $max) as [$tag, $type, $value]) {
             if (!isset($types[$tag])) {
                 continue;
             }

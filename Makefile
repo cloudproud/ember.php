@@ -11,7 +11,7 @@ PURE_AUTOLOAD ?= $(CURDIR)/data/pure/vendor/autoload.php
 # The worker and its namespace need PHP 8.2; the rest of the SDK runs from 7.4.
 PURE := $(shell $(PHP) -r 'echo (int) (PHP_VERSION_ID >= 80200);')
 
-.PHONY: package lint test test-sdk test-pure
+.PHONY: package lint test test-sdk test-native test-pure
 
 # The library for native delivery that a release attaches (README.md, "Native standalone delivery").
 package: runtime
@@ -23,17 +23,22 @@ lint:
 	@set -e; for file in $$(find *.php bin src tests -type f $(if $(filter 0,$(PURE)),-not -path 'src/Pure/*' -not -name 'pure*' \
 	  -not -name queue.php -not -name http-vectors.php -not -name clock-server.php)); do $(PHP) -l "$$file" >/dev/null; done
 
-test: test-sdk $(if $(filter 1,$(PURE)),test-pure)
+test: test-sdk test-native $(if $(filter 1,$(PURE)),test-pure)
 
 test-sdk:
 	$(COMPOSER) dump-autoload --no-plugins --no-scripts --quiet
 	$(PHP) tests/scopes.php
 	$(PHP) tests/spans.php
 
+# Redaction through the native library. Needs FFI.
+test-native: runtime
+	$(PHP) -d ffi.enable=1 tests/native.php "$(RUNTIME_DIR)/libember_native-linux-amd64.so"
+
 # The queue, the worker and the producer, against the platform's vectors and a local signed receiver. No FFI.
 test-pure: runtime $(PURE_AUTOLOAD)
 	$(PHP) tests/http-vectors.php "$(PROTO)" "$(PURE_AUTOLOAD)"
 	$(PHP) tests/pure-attributes.php "$(PROTO)"
+	$(PHP) -d zend.exception_ignore_args=1 tests/pure-redaction.php "$(PROTO)" "$(PURE_AUTOLOAD)"
 	$(PHP) tests/queue.php "$(PURE_AUTOLOAD)"
 	PURE_AUTOLOAD="$(PURE_AUTOLOAD)" $(PHP) -d zend.exception_ignore_args=1 tests/pure-platform.php "$(PROTO)"
 	$(PHP) -d zend.exception_ignore_args=1 -d memory_limit=128M tests/pure.php "$(RECEIVER)" "$(PURE_AUTOLOAD)"

@@ -34,6 +34,13 @@ final class Config
     public $phpQueue;
     /** @var string edge API URL replacing the connection key's; '' uses the key's */
     public $apiUrl;
+    /**
+     * @var string rules for the values the native library removes before hashing and sealing (docs/contract.md,
+     * "Redaction"). The agent and the pure PHP worker take their own.
+     */
+    public $redact;
+    /** @var string absolute path of the HMAC key for users, client addresses and actors; applies where $redact does */
+    public $identityKeyFile;
 
     /**
      * @param string[]|string $trustedProxies a list, or comma-separated as `ember.trusted_proxies` writes them
@@ -49,7 +56,9 @@ final class Config
         string $node = '',
         string $nativeLibrary = '/opt/ember/libember_native.so',
         string $phpQueue = '',
-        string $apiUrl = ''
+        string $apiUrl = '',
+        string $redact = '',
+        string $identityKeyFile = ''
     ) {
         $this->socket = $socket;
         $this->captureLimit = \max(0, $captureLimit);
@@ -62,12 +71,15 @@ final class Config
         $this->nativeLibrary = $nativeLibrary;
         $this->phpQueue = $phpQueue;
         $this->apiUrl = $apiUrl;
+        $this->redact = $redact;
+        $this->identityKeyFile = $identityKeyFile;
     }
 
     /**
      * The settings of php.ini (get_cfg_var, so `.htaccess` and `ini_set()` cannot change them): `ember.enabled`,
      * `ember.socket`, `ember.capture_limit`, `ember.trusted_proxies`, `ember.actor`, `ember.key_file`, `ember.node`,
-     * `ember.native_library`, `ember.php_queue` and `ember.api_url`, with the defaults above when unset.
+     * `ember.native_library`, `ember.php_queue`, `ember.api_url`, `ember.redact` and `ember.identity_key_file`, with the
+     * defaults above when unset.
      */
     public static function fromIni(): self
     {
@@ -84,7 +96,9 @@ final class Config
             (string) \get_cfg_var('ember.node'),
             $library === false ? '/opt/ember/libember_native.so' : $library,
             (string) \get_cfg_var('ember.php_queue'),
-            (string) \get_cfg_var('ember.api_url')
+            (string) \get_cfg_var('ember.api_url'),
+            (string) \get_cfg_var('ember.redact'),
+            (string) \get_cfg_var('ember.identity_key_file')
         );
     }
 

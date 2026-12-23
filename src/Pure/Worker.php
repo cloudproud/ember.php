@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ember\Pure;
 
 use Ember\Protobuf as Pb;
+use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
 
@@ -12,17 +13,24 @@ use Throwable;
 final class Worker
 {
     private ?Platform $platform = null;
+    private ?Redaction $redaction = null;
     private ?Producer $producer = null;
     private ?int $pid = null;
     private int $retryAt = 0;
     private ?int $lastSuccess = null;
 
+    /**
+     * @param string $redact rules for the values to remove before hashing and sealing (docs/contract.md, "Redaction")
+     * @param string $identityKeyFile absolute path of the HMAC key that replaces users, client addresses and actors
+     */
     public function __construct(
         private string $queueDir,
         #[\SensitiveParameter] private string $keyFile,
         private string $node,
         #[\SensitiveParameter] private ?string $queueSeed = null,
-        private string $apiUrl = ''
+        private string $apiUrl = '',
+        private string $redact = '',
+        private string $identityKeyFile = ''
     ) {
     }
 
@@ -89,7 +97,10 @@ final class Worker
         set_error_handler(static fn() => true);
         try {
             $pair = $this->queueKeys();
+            $this->redaction ??= Redaction::load($this->redact, $this->identityKeyFile);
             Queue::prepare($this->queueDir, sodium_crypto_box_publickey($pair));
+        } catch (InvalidArgumentException $e) {
+            throw new RuntimeException('Cannot prepare queue: ' . $e->getMessage());
         } catch (Throwable $e) {
             throw new RuntimeException('Cannot prepare queue: check requirements, key, node and private directory');
         } finally {
@@ -136,6 +147,9 @@ final class Worker
         set_error_handler(static fn() => true);
         try {
             $pair = $this->queueKeys();
+            $reason = 'redaction'; // before anything leaves the queue
+            $this->redaction ??= Redaction::load($this->redact, $this->identityKeyFile);
+            $reason = 'configuration';
             Queue::publicKey($this->queueDir, sodium_crypto_box_publickey($pair));
             $lock = Queue::lock($this->queueDir . '/worker');
             if ($lock === null) {
@@ -168,7 +182,11 @@ final class Worker
                 }
             }
         } catch (Throwable $e) {
-            $reason = $pending ? 'processing' : 'configuration';
+            if ($reason === 'redaction') {
+                error_log('Ember sends nothing: ' . $e->getMessage());
+            } else {
+                $reason = $pending ? 'processing' : 'configuration';
+            }
         } finally {
             if (isset($pair)) {
                 sodium_memzero($pair);
@@ -199,7 +217,7 @@ final class Worker
                 try {
                     $registration = $this->platform->register($remaining());
                     try {
-                        $next = new Producer($registration);
+                        $next = new Producer($registration, $this->redaction);
                     } finally {
                         sodium_memzero($registration);
                     }

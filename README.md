@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.6.0
+composer require cloudproud/ember.php:0.7.0
 ```
 
 ## Pure PHP delivery
@@ -69,6 +69,8 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    `https` URL (plain `http` only on loopback unless `EMBER_ALLOW_INSECURE_HTTP=1`); an invalid one stops
    the worker. Empty uses the key's URL.
 
+   The worker, not the web process, removes values before it seals them: see [Redact values](#redact-values).
+
 `$client->backend()` reports the selected transport. `Client::stats()['sent']` counts local acceptance,
 not delivery. Each HTTP event or span export is encrypted locally with a sodium sealed box.
 Database connection signals are not queued: a later drain could associate statements with the wrong request.
@@ -111,7 +113,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.6.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.7.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -130,6 +132,47 @@ connection key's edge API URL; empty uses the key's. An invalid URL disables sta
 The SDK and the library must come from the same release: older libraries ignore this setting.
 
 The library seals and sends records in the background. Failed standalone delivery never falls back to the agent.
+
+## Redact values
+
+Values you name are replaced by `[redacted]` before the SDK hashes, seals or sends anything. Names, counts and
+sizes stay.
+
+| | `php.ini` | `Ember\Config`, `Ember\Pure\Worker` |
+|---|---|---|
+| rules | `ember.redact` | `redact:` |
+| identity key | `ember.identity_key_file` | `identityKeyFile:` |
+
+```ini
+ember.redact="query.*, !query.limit, header.referer, body.**.email"
+ember.identity_key_file=/etc/ember/identity.key
+```
+
+- **Rules** are separated by commas or spaces: `path.uri`, `query.NAME`, `header.NAME` and `body.FIELD` for requests, and
+  `span.KEY`, `event.KEY`, `link.KEY`, `resource.KEY`, `scope.KEY` and `span.status.message` for spans. `*` matches
+  any characters, `**.` any number of levels, and `items[]` the elements of a list. A rule for an object covers
+  everything in it. `!` keeps what a rule matches. The last matching rule wins.
+- **Secret fields** need no rule. Values under names such as `password`, `token`, `secret`, `api_key` or `session`
+  are left out of the sealed evidence, unless a rule keeps them. Ember still sees their type and length.
+- **Identity key**: a file with 32 to 1,024 bytes of secret text, such as the output of `openssl rand -hex 32`.
+  Principals, client addresses and actors then become `HMAC-SHA256(key, "user:" + value)` (`address:`, `actor:`),
+  and headers with a client address are redacted. Ember never receives the key: only you can tell which user a value
+  stands for, with `printf %s user:42 | openssl dgst -sha256 -hmac "$KEY"`. A new key makes every identity new.
+- **Invalid settings** or an unreadable key file stop delivery, never your service. The reason is in PHP's error log.
+
+With the native library, set them in `php.ini` or `Ember\Config`, and update the library with the SDK: one older
+than 0.7.0 sends nothing when they are set. With the pure PHP queue, the **worker** applies them; the queue holds
+the original values, encrypted. `ember-php` reads them from the `php.ini` of the command line, which is often
+another file than the web server's, or takes them after the API URL (empty for the key's own). Quote the rules:
+
+```sh
+vendor/bin/ember-php drain /var/lib/ember/shop /etc/ember/shop.key shop '' 'query.*, !query.limit' /etc/ember/identity.key
+```
+
+The worker then reports the `reason` `redaction` for invalid settings and leaves the queue as it is.
+
+These settings do nothing with the host agent or `ember.so`. The agent holds the rules for the services it reports;
+set them there.
 
 ## Framework routes and sequential workers
 
@@ -220,7 +263,8 @@ With PHP 7.4 or later, Composer, Make and curl on Linux:
 make lint test
 ```
 
-PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`.
+PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`, the native library `ext-ffi`,
+`ext-sodium` and glibc 2.34.
 
 `make runtime` runs automatically. It verifies the [Ember runtime](https://github.com/cloudproud/ember.runtime/releases)
 assets pinned by `runtime.version` and `runtime.sha256`. Update them with `make runtime-update VERSION=vX.Y.Z`, which

@@ -1,6 +1,7 @@
 #!/usr/bin/env php
 <?php
 
+use Ember\Config;
 use Ember\Pure\Worker;
 
 if (PHP_SAPI !== 'cli') {
@@ -11,8 +12,8 @@ if (PHP_VERSION_ID < 80200 || PHP_INT_SIZE !== 8) {
     exit(1);
 }
 require $_composer_autoload_path ?? __DIR__ . '/../autoload.php';
-if (($argc !== 5 && $argc !== 6) || !in_array($argv[1], ['prepare', 'drain'], true)) {
-    fwrite(STDERR, "Usage: ember-php prepare|drain QUEUE_DIR KEY_FILE NODE [API_URL]\n");
+if ($argc < 5 || $argc > 8 || !in_array($argv[1], ['prepare', 'drain'], true)) {
+    fwrite(STDERR, "Usage: ember-php prepare|drain QUEUE_DIR KEY_FILE NODE [API_URL [REDACT [IDENTITY_KEY_FILE]]]\n");
     exit(2);
 }
 if ($missing = Worker::missing()) {
@@ -20,7 +21,10 @@ if ($missing = Worker::missing()) {
     exit(1);
 }
 try {
-    $worker = new Worker($argv[2], $argv[3], $argv[4], null, $argv[5] ?? '');
+    // Redaction set in php.ini for the web process must not get lost on the way to its worker.
+    $config = Config::fromIni();
+    $worker = new Worker($argv[2], $argv[3], $argv[4], null, $argv[5] ?? '', $argv[6] ?? $config->redact,
+        $argv[7] ?? $config->identityKeyFile);
     if ($argv[1] === 'prepare') {
         $worker->prepare();
         echo "Queue ready.\n";
@@ -30,6 +34,6 @@ try {
         exit(in_array($report['reason'], ['ok', 'empty', 'busy'], true) && !$report['dropped'] ? 0 : 1);
     }
 } catch (Throwable $e) {
-    fwrite(STDERR, "Cannot start PHP worker: check the private directory, key file, node and API URL.\n");
+    fwrite(STDERR, "Cannot start PHP worker: check the private directory, key file, node, API URL and redaction.\n");
     exit(1);
 }

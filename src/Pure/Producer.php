@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ember\Pure;
 
+use Ember\Client;
 use Ember\Protobuf as Pb;
 use phpseclib3\Crypt\RSA;
 use RuntimeException;
@@ -40,7 +41,8 @@ final class Producer
         return $reg;
     }
 
-    public function __construct(#[\SensitiveParameter] string $registration)
+    public function __construct(#[\SensitiveParameter] string $registration,
+        private readonly Redaction $redaction = new Redaction())
     {
         $reg = self::registration($registration);
         $this->node = hex2bin(str_replace('-', '', $reg[2]));
@@ -48,7 +50,7 @@ final class Producer
         $this->hash = new Hashes($reg[3]);
         sodium_memzero($reg[3]);
         $this->http = new HttpObservation($this->hash);
-        $this->traces = new Traces($this->hash);
+        $this->traces = new Traces($this->hash, $redaction);
         // PHP added explicit OAEP digest selection in 8.5. Never fall back to OpenSSL's SHA-1 default.
         $this->public = PHP_VERSION_ID >= 80500 ? openssl_pkey_get_public($reg[4])
             : RSA::loadPublicKey($reg[4])->withPadding(RSA::ENCRYPTION_OAEP)->withHash('sha256')->withMGFHash('sha256');
@@ -138,9 +140,14 @@ final class Producer
                     }
                     if (isset($item[1])) {
                         $raw = $item[1];
+                        if (strlen($raw) > Client::MAX_SUBMISSION + 16) {
+                            throw new UnexpectedValueException('Oversize HTTP event');
+                        }
                         $pid = self::pid(Wire::one($raw, [13 => 2])[13] ?? null, 3);
+                        $raw = $this->redaction->event($raw);
                         $observation = $this->http->observe($raw);
-                        $cipher = $this->encrypt($dataKey, $id, $ordinal, $raw);
+                        // Only after observing: an observation keeps a secret's type, length and classes.
+                        $cipher = $this->encrypt($dataKey, $id, $ordinal, $this->redaction->event($raw, true));
                         $result .= Pb::bytes(11, Pb::uint(1, $ordinal++) . Pb::bytes(2, $observation) . $pid . Pb::bytes(4, $cipher));
                     } else {
                         $trace = Wire::one($item[2], [1 => 2, 2 => 2, 3 => 2]);

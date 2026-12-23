@@ -39,7 +39,7 @@ final class ConnectionKey
     }
 
     /** Local regular files only, including projected secrets whose symlink target can rotate. */
-    private static function readFile(#[\SensitiveParameter] string $path, int $limit): string
+    public static function readFile(#[\SensitiveParameter] string $path, int $limit): string
     {
         if ($path === '' || str_contains($path, "\0") || str_contains($path, '://')) {
             throw new RuntimeException('Invalid Ember credential file');

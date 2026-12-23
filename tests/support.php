@@ -2,6 +2,8 @@
 // Runs the SDK's captures against a local socket and decodes them. PHP 7.4 and later, without Composer.
 declare(strict_types=1);
 
+use Ember\Protobuf as Pb;
+
 require_once __DIR__ . '/../autoload.php';
 
 function check(bool $ok, string $message): void
@@ -181,5 +183,85 @@ final class Server
     {
         file_put_contents($this->root . '/index.php', '<?php ' . $code);
         return $this->send("GET $target HTTP/1.0\r\nHost: shop.test\r\n\r\n");
+    }
+}
+
+/** A loopback edge API that holds the sealing key, so a test can read the evidence a producer sent. */
+final class Edge
+{
+    /** @var string */
+    public $keyFile;
+    /** @var string */
+    private $dir;
+    /** @var resource */
+    private $process;
+    /** @var string */
+    private $private;
+
+    public function __construct()
+    {
+        $this->dir = sys_get_temp_dir() . '/ember-edge-' . bin2hex(random_bytes(8));
+        mkdir($this->dir, 0700);
+        $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 3072]);
+        openssl_pkey_export($key, $this->private);
+        $registration = Pb::str(1, '018e8a56-45dd-78e1-b18b-c3d41584c76c') . Pb::str(2, '018e8a56-45dd-78e1-b18b-c3d41584c76b')
+            . Pb::bytes(3, random_bytes(32)) . Pb::str(4, openssl_pkey_get_details($key)['key']) . Pb::uint(5, 1);
+        $this->process = proc_open([PHP_BINARY, __DIR__ . '/edge-server.php', $this->dir, base64_encode($registration)],
+            [1 => ['pipe', 'w']], $pipes);
+        $wire = Pb::str(1, trim(fgets($pipes[1]))) . Pb::bytes(2, random_bytes(16)) . Pb::bytes(3, random_bytes(32));
+        $this->keyFile = $this->dir . '/key';
+        file_put_contents($this->keyFile, 'emberkey1_' . sodium_bin2base64($wire . hash('crc32b', $wire, true),
+            SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING));
+    }
+
+    public function __destruct()
+    {
+        proc_terminate($this->process);
+        proc_close($this->process);
+        array_map('unlink', glob($this->dir . '/*'));
+        rmdir($this->dir);
+    }
+
+    /** The opened evidence received since the last call, in order; waits up to $wait seconds for $count items. */
+    public function evidence(int $count, float $wait = 10): array
+    {
+        $out = [];
+        for ($until = microtime(true) + $wait; count($out) < $count && microtime(true) < $until; usleep(20000)) {
+            foreach (glob($this->dir . '/capture-*') as $file) {
+                $out = array_merge($out, $this->open(file_get_contents($file)));
+                unlink($file);
+            }
+        }
+        return $out;
+    }
+
+    /** The events and spans of an encoded SealedBatch. */
+    private function open(string $bytes): array
+    {
+        $batch = fields(strncmp($bytes, "\x1f\x8b", 2) === 0 ? gzdecode($bytes) : $bytes); // the native library compresses
+        openssl_private_decrypt($batch[10][0], $block, $this->private, OPENSSL_NO_PADDING);
+        // RSA-OAEP with SHA-256, which PHP before 8.5 cannot select.
+        $mask = static function (string $seed, int $length): string {
+            for ($out = '', $i = 0; strlen($out) < $length; ++$i) {
+                $out .= hash('sha256', $seed . pack('N', $i), true);
+            }
+            return substr($out, 0, $length);
+        };
+        $data = substr($block, 33);
+        $seed = substr($block, 1, 32) ^ $mask($data, 32);
+        $dataKey = substr($data ^ $mask($seed, strlen($data)), -32);
+        $out = [];
+        foreach ([11 => 4, 12 => 5] as $list => $sealed) {
+            foreach ($batch[$list] ?? [] as $item) {
+                $item = fields($item);
+                $n = pack('N', $item[1][0] ?? 0);
+                $plain = openssl_decrypt(substr($item[$sealed][0], 0, -16), 'aes-256-gcm',
+                    hash_hkdf('sha256', $dataKey, 32, 'ember/v1/seal/item' . $n), OPENSSL_RAW_DATA, str_repeat("\0", 12),
+                    substr($item[$sealed][0], -16), $batch[3][0] . $batch[8][0] . $n);
+                check($plain !== false, 'Cannot open the evidence');
+                $out[] = $plain;
+            }
+        }
+        return $out;
     }
 }

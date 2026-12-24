@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.7.1
+composer require cloudproud/ember.php:0.8.0
 ```
 
 ## Pure PHP delivery
@@ -113,7 +113,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.7.1/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.8.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -152,22 +152,26 @@ ember.identity_key_file=/etc/ember/identity.key
   `span.KEY`, `event.KEY`, `link.KEY`, `resource.KEY`, `scope.KEY` and `span.status.message` for spans. `*` matches
   any characters, `**.` any number of levels, and `items[]` the elements of a list. A rule for an object covers
   everything in it. `!` keeps what a rule matches. The last matching rule wins.
-- **Secret fields** need no rule. A name is secret when it contains `pass`, `pwd`, `secret`, `token`, `apikey`,
-  `api_key`, `api-key`, `authorization`, `cookie` or `session`, in any case. This covers headers, query parameters,
-  JSON and form fields with everything below them, and span attributes. Their values are left out of the sealed
-  evidence, unless a rule keeps them. Ember still sees their type and length. `Authorization` and `Cookie` headers
-  only ever leave as a length.
-- **Other names** need your rule. A field called `value` stays, because most hold no secret. Name yours by path:
+- **Secret fields** need no rule. A name is secret, in any case, when it contains `pass`, `pwd`, `secret`, `token`,
+  `api_key`, `authorization`, `cookie`, `session`, `credential`, `signature`, `jwt`, `csrf`, `cvv`, `x-auth`, or
+  `private`, `access`, `signing` or `encryption` before `key`; or when one of its words is `otp`, `totp`, `cvc` or `sig`.
+  This covers headers, query parameters, JSON and form fields with everything below them, and span attributes. Their
+  values are left out of the sealed evidence, unless a rule keeps them. Ember still sees their type and length.
+  `Authorization` and `Cookie` headers only ever leave as a length.
+- **Secrets inside other values** go the same way: the password in `https://user:password@host`, `token=...` in a URL, a
+  query or a connection string, secret fields of JSON in a string, and SQL literals in `db.query.text`
+  that belong to a column with a secret name.
+- **Everything else** needs your rule. A field called `value` stays, because most hold no secret. Name yours by path:
 
   ```ini
-  ember.redact="body.credential.value, body.**.entries[].value, *credential*, *private_key*, *signature*"
+  ember.redact="body.login.value, body.**.entries[].value, span.app.config.value, span.app.items[].email"
   ```
 
-- **Secrets inside a value** need a rule for the whole value: `header.referer` and `span.url.full` for tokens in a URL,
-  `path.uri` for tokens in the path, `body` for text and XML. Ember then no longer compares those values.
+  A secret without its name before it, as in a log message, in the URL's path or in a text or XML body, is not found
+  either: use `span.KEY`, `path.uri` or `body`, and `span.db.query.text.$*` for SQL literals without
+  a column. Ember then no longer compares those values.
 - **Map attributes** (`['password' => ..., 'id' => 7]`), also in lists, lose the values under secret names before
-  they reach any transport, and no rule keeps those. A rule names the whole attribute: `span.app.config`, not
-  `span.app.config.value`.
+  they reach any transport. No rule keeps those.
 - **Never redacted**: route templates, field names and span names. Keep secrets out of them. An `ember.actor` read from
   a credential, such as `cookie:NAME`, is sealed as it is without an identity key: set one or choose another actor.
 - **Identity key**: a file with 32 to 1,024 bytes of secret text, such as the output of `openssl rand -hex 32`.
@@ -177,9 +181,10 @@ ember.identity_key_file=/etc/ember/identity.key
 - **Invalid settings** or an unreadable key file stop delivery, never your service. The reason is in PHP's error log.
 
 With the native library, set them in `php.ini` or `Ember\Config`, and update the library with the SDK: one older
-than 0.7.0 sends nothing when they are set. With the pure PHP queue, the **worker** applies them; the queue holds
-the original values, encrypted. `ember-php` reads them from the `php.ini` of the command line, which is often
-another file than the web server's, or takes them after the API URL (empty for the key's own). Quote the rules:
+than 0.7.0 sends nothing when they are set, and one older than 0.8.0 misses secrets inside other values. With the
+pure PHP queue, the **worker** applies them; the queue holds the original values, encrypted. `ember-php` reads them
+from the `php.ini` of the command line, which is often another file than the web server's, or takes them after the API
+URL (empty for the key's own). Quote the rules:
 
 ```sh
 vendor/bin/ember-php drain /var/lib/ember/shop /etc/ember/shop.key shop '' 'query.*, !query.limit' /etc/ember/identity.key
@@ -188,7 +193,7 @@ vendor/bin/ember-php drain /var/lib/ember/shop /etc/ember/shop.key shop '' 'quer
 The worker then reports the `reason` `redaction` for invalid settings and leaves the queue as it is.
 
 These settings do nothing with the host agent or `ember.so`. The agent holds the rules for the services it reports;
-set them there.
+set them there. Both need a build with Ember runtime 0.6.1 or later to find secrets inside other values.
 
 ## Framework routes and sequential workers
 

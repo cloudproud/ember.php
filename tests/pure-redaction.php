@@ -11,6 +11,7 @@ use Ember\Pure\Worker;
 use Ember\Span;
 
 require __DIR__ . '/support.php';
+require __DIR__ . '/pure-otlp-json.php';
 if (isset($argv[2])) {
     require $argv[2];
 }
@@ -62,6 +63,20 @@ foreach (json_decode(file_get_contents($argv[1] . '/vectors/redact.json'), true,
     ++$count;
 }
 check($count >= 19, "Only $count redaction vectors");
+foreach (json_decode(file_get_contents($argv[1] . '/vectors/redact-spans.json'), true, flags: JSON_THROW_ON_ERROR) as $case) {
+    $redaction = new Redaction($case['rules'] ?? '', $case['identity_key'] ?? '');
+    $observed = resourceSpans($case['observed'] ?? $case['spans']);
+    $sealed = resourceSpans($case['sealed']);
+    foreach (resourceSpans($case['spans']) as $kind => $items) {
+        foreach ($items as $i => $item) {
+            $item = $redaction->$kind($item);
+            check($item === $observed[$kind][$i], "{$case['name']}: observed $kind $item");
+            $item = $redaction->$kind($item, true);
+            check($item === $sealed[$kind][$i], "{$case['name']}: sealed $kind $item");
+        }
+    }
+    ++$count;
+}
 
 foreach ([
     ['query.q', 'query.q', true],
@@ -138,8 +153,9 @@ $hidden = ['url.full' => '[redacted]', 'client.address' => hash_hmac('sha256', '
 check($attributes($observed) === array_merge($attributes($span), $hidden), json_encode($attributes($observed)));
 check(!str_contains($observed, 'a@b.c'), 'Event attributes and the status message follow the rules');
 $sealed = $redaction->span($observed, true);
-check($attributes($sealed)['app.token'] === 'hunter2' && !str_contains($sealed, 'hunter3') && str_contains($sealed, 'ann'),
-    'A rule keeps the token, not a secret name in a map');
+check($attributes($sealed)['app.token'] === 'hunter2' && str_contains($sealed, 'hunter3'), 'A rule keeps the token, in a map too');
+check(!str_contains((new Redaction())->span($span, true), 'hunter3') && str_contains((new Redaction())->span($span, true), 'ann'),
+    'Without a rule a map loses the values under secret names');
 check($attributes((new Redaction())->span($span, true))['app.token'] === '[redacted]' && (new Redaction())->span($span) === $span,
     'Without a rule a secret attribute leaves the evidence only');
 

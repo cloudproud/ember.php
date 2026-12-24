@@ -142,10 +142,16 @@ final class Otlp
     /** Whether a field's name makes its value secret (docs/contract.md, "Events"). */
     public static function secret(string $name): bool
     {
-        $name = \strtr($name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
-        foreach (['pass', 'pwd', 'secret', 'token', 'apikey', 'api_key', 'api-key', 'authorization', 'cookie',
-            'session'] as $part) {
-            if (\strpos($name, $part) !== false) {
+        $lower = static function (string $s): string {
+            return \strtr($s, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        };
+        if (\preg_match('/pass|pwd|secret|token|api[_-]?key|authorization|cookie|session|credential|signature|jwt|csrf|xsrf'
+            . '|cvv|x[_-]auth|(?:private|access|signing|encryption)[_-]?key/', $lower($name))) {
+            return true;
+        }
+        // Names that ordinary words contain (`footprint`, `design`) count as whole words only, `otpCode` included.
+        foreach (\preg_split('/[^A-Za-z]+|(?<=[a-z])(?=[A-Z])/', $name) as $word) {
+            if (\in_array($lower($word), ['otp', 'totp', 'cvc', 'sig'], true)) {
                 return true;
             }
         }
@@ -155,7 +161,8 @@ final class Otlp
     /**
      * An encoded AnyValue: a string, bool, int, float, a list (ArrayValue), or an array with string keys
      * (KeyValueList); anything else as its string form. A oneof member is written even when it holds its default.
-     * Producers do not look for secret names in maps inside lists, so every map leaves here without its secrets.
+     * Agents and extensions before runtime 0.6 miss secret names in maps inside lists, so every map leaves here
+     * without its secrets.
      */
     public static function value($v): string
     {

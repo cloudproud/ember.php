@@ -147,18 +147,27 @@ function redactionCases(): array
             'app.items' => [['token' => 'gone-3', 'value' => 'blue-2'], ['list' => [['pwd' => 'gone-4', 'n' => 'keep-2']]]],
             'app.list' => ['keep-3', 'keep-4']],
             ['blue-1', 'keep-1', 'blue-2', 'keep-2', 'keep-3', 'keep-4', 'password', 'API_KEY']],
-        'a generic value by its path' => ['body.credential.value, body.**.entries[].value, header.x-value', '/a?value=blue-1',
+        'a generic value by its path' => ['body.login.value, body.**.entries[].value, header.x-value', '/a?value=blue-1',
             ['HTTP_X_VALUE' => 'gone-1'], $json,
-            '{"credential":{"value":"gone-2","type":"keep-1"},"value":"blue-2","a":{"entries":[{"value":"gone-3","id":"keep-2"}]}}', [],
-            ['blue-1', '{"credential":{"value":"[redacted]","type":"keep-1"},"value":"blue-2",'
+            '{"login":{"value":"gone-2","type":"keep-1"},"value":"blue-2","a":{"entries":[{"value":"gone-3","id":"keep-2"}]}}', [],
+            ['blue-1', '{"login":{"value":"[redacted]","type":"keep-1"},"value":"blue-2",'
                 . '"a":{"entries":[{"value":"[redacted]","id":"keep-2"}]}}']],
         'the last rule wins' => ['query.*, !query.limit, !query.session_id, span.*, !span.app.kept', '/a?q=gone-1&limit=keep-1&session_id=keep-2',
             [], '', '', ['http.route' => '/orders/{id}', 'url.full' => 'https://x/?code=gone-2', 'app.map' => ['n' => 'gone-3'],
                 'app.kept' => 'keep-3'], ['keep-1', 'keep-2', 'keep-3', '/orders/{id}', 'url.full', 'app.map']],
-        'credentials under other names' => ['*credential* *private_key* *signature* span.url.full header.referer body',
-            '/a?X-Amz-Signature=gone-1&q=shoes', ['HTTP_REFERER' => 'https://x/?code=gone-2', 'HTTP_USER_AGENT' => 'keep-1'],
-            'text/plain', 'gone-3', ['app.private_key' => 'gone-4', 'app.credentials' => ['value' => 'gone-5'],
-                'url.full' => 'https://u:gone-6@x/'], ['shoes', 'keep-1', 'X-Amz-Signature', 'text/plain']],
+        'secrets inside a value' => ['', '/a?X-Amz-Signature=gone-1&next=%2Fcb%3Ftoken%3Dgone-2%26page%3D2&note=password+reset',
+            ['HTTP_REFERER' => 'https://x/?code=keep-1&access_token=gone-3'], $json,
+            '{"dsn":"redis://u:gone-4@cache","raw":"{\"credential\":{\"value\":\"gone-5\"},\"value\":\"blue-1\"}"}',
+            ['url.full' => 'https://u:gone-6@x/?page=3', 'app.log' => ['login token=gone-7, user=7'], 'db.system.name' => 'mysql',
+                'db.query.text' => 'UPDATE u SET color = "blue-2", user_pass = MD5("gone-8") # sig=gone-9'],
+            ['/cb?token=[redacted]&page=2', 'password reset', 'https://x/?code=keep-1&access_token=[redacted]',
+                '{"dsn":"redis://u:[redacted]@cache","raw":"{\"credential\":{\"value\":\"[redacted]\"},\"value\":\"blue-1\"}"}',
+                'https://u:[redacted]@x/?page=3', 'login token=[redacted], user=7',
+                'UPDATE u SET color = "blue-2", user_pass = MD5(\'[redacted]\') # sig=[redacted]']],
+        'rules reach nested attributes' => ['span.app.config.value, span.app.items[].email', '/a', [], '', '', [
+            'app.config' => ['value' => 'gone-1', 'color' => 'blue-1'], 'app.items' => [['email' => 'gone-2', 'sku' => 'keep-1']],
+            'app.value' => 'blue-2'], ['blue-1', 'keep-1', 'blue-2']],
+        'a body without fields' => ['body', '/a', [], 'text/plain', 'gone-1', [], ['text/plain']],
     ];
 }
 

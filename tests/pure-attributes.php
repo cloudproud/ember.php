@@ -7,24 +7,7 @@ use Ember\Pure\Hashes;
 use Ember\Pure\Traces;
 
 require __DIR__ . '/support.php';
-
-/** An OTLP/HTTP JSON AnyValue, encoded. */
-function anyValue(array $json): string
-{
-    $value = reset($json);
-    $list = static fn (int $field, array $items): string => Pb::bytes($field, implode('', array_map(
-        static fn (string $item): string => Pb::bytes(1, $item), $items)));
-    return match (key($json)) {
-        'stringValue' => Pb::bytes(1, $value),
-        'boolValue' => "\x10" . chr((int) $value),
-        'intValue' => "\x18" . Pb::varint((int) $value),
-        'doubleValue' => Pb::double(4, match ($value) { 'NaN' => NAN, '-Infinity' => -INF, default => (float) $value }),
-        'arrayValue' => $list(5, array_map('anyValue', $value['values'])),
-        'kvlistValue' => $list(6, array_map(
-            static fn (array $kv): string => Pb::bytes(1, $kv['key']) . Pb::bytes(2, anyValue($kv['value'])), $value['values'])),
-        'bytesValue' => Pb::bytes(7, base64_decode($value, true)),
-    };
-}
+require __DIR__ . '/pure-otlp-json.php';
 
 /** A RedactedAttribute's fields as canonical protojson. */
 function redactedAttribute(string $bytes): array

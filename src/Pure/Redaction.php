@@ -24,13 +24,13 @@ final class Redaction
 {
     public const REDACTED = '[redacted]';
     /** A value no rule matched, under no secret name: the last matching rule's position and whether it is secret. */
-    private const NONE = [-1, false];
+    public const NONE = [-1, false];
     private const MAX_RULES = 128;
     private const MAX_RULE = 256;
     private const MAX_PATH = 1024; // Longer paths are redacted when any rule could reach them.
     private const MAX_KEY_FILE = 4096;
-    /** char::is_whitespace */
-    private const SPACE = '\x{9}-\x{d}\x{20}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}';
+    /** char::is_whitespace, in a character class */
+    public const SPACE = '\x{9}-\x{d}\x{20}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}';
     // What stands before a literal of a rule: nothing, `*` (any characters) or `**.` (any whole segments).
     private const START = 0;
     private const ANY = 1;
@@ -39,6 +39,8 @@ final class Redaction
     private const ADDRESS_HEADERS = ['cf-connecting-ip', 'cf-connecting-ipv6', 'client-ip', 'fastly-client-ip',
         'fly-client-ip', 'forwarded', 'true-client-ip', 'x-appengine-user-ip', 'x-azure-clientip', 'x-client-ip',
         'x-cluster-client-ip', 'x-envoy-external-address', 'x-forwarded-for', 'x-original-forwarded-for', 'x-real-ip'];
+    /** AnyValue's wire types. */
+    private const VALUE = [1 => 2, 2 => 0, 3 => 0, 4 => 1, 5 => 2, 6 => 2, 7 => 2, 8 => 0];
     private const IDENTITY_ATTRIBUTES = ['enduser.id' => 'user', 'user.id' => 'user', 'client.address' => 'address',
         'client.socket.address' => 'address', 'http.client_ip' => 'address', 'net.sock.peer.addr' => 'address',
         'network.peer.address' => 'address', 'source.address' => 'address'];
@@ -221,6 +223,12 @@ final class Redaction
         return $secrets ? $rule < 0 && $secret : $rule >= 0 && !$this->rules[$rule][0];
     }
 
+    /** Whether secrets inside the value go: like a secret field, unless a rule names it. @param array{int,bool} $verdict */
+    public function scrubs(array $verdict, bool $secrets): bool
+    {
+        return $secrets && $verdict[0] < 0;
+    }
+
     private function hmac(string $domain, string $value): string
     {
         return $value === '' ? '' : hash_hmac('sha256', $domain . ':' . $value, $this->identity->getValue());
@@ -308,8 +316,13 @@ final class Redaction
             }
             $address = !$secrets && $this->identity && in_array(strtolower($key), self::ADDRESS_HEADERS, true);
         }
-        return ($address ?? false) || $this->redacts($this->judge("$part.$key", $key, $around), $secrets)
-            ? Pb::bytes(1, $key) . Pb::bytes(2, self::REDACTED) : $bytes;
+        $verdict = $this->judge("$part.$key", $key, $around);
+        if (($address ?? false) || $this->redacts($verdict, $secrets)) {
+            return Pb::bytes(1, $key) . Pb::bytes(2, self::REDACTED);
+        }
+        $value = $pair[2] ?? '';
+        $new = $this->scrubs($verdict, $secrets) ? Scrub::text($value) : $value;
+        return $new === $value ? $bytes : Pb::bytes(1, $key) . Pb::bytes(2, $new);
     }
 
     private function form(string $name, #[\SensitiveParameter] string $data, array $around, bool $secrets): string
@@ -319,8 +332,16 @@ final class Redaction
             $end = strpos($pair, '=');
             if ($end !== false) {
                 $key = HttpText::lossy(urldecode(HttpText::lossy(substr($pair, 0, $end))));
-                if ($this->redacts($this->judge("$name.$key", $key, $around), $secrets)) {
+                $verdict = $this->judge("$name.$key", $key, $around);
+                $raw = substr($pair, $end + 1);
+                if ($this->redacts($verdict, $secrets)) {
                     $pairs[$i] = substr($pair, 0, $end + 1) . self::REDACTED;
+                } elseif ($this->scrubs($verdict, $secrets) && Scrub::mayHold($raw)) {
+                    $value = HttpText::lossy(urldecode(HttpText::lossy($raw)));
+                    $new = Scrub::text($value);
+                    if ($new !== $value) {
+                        $pairs[$i] = substr($pair, 0, $end + 1) . str_replace('%7E', '~', urlencode($new));
+                    }
                 }
             }
         }
@@ -347,8 +368,11 @@ final class Redaction
             $head = substr($part, 0, $end + 4);
             // A part without a readable name is redacted with the body around it only.
             $field = self::dispositionName(HttpText::lossy($head));
-            if ($this->redacts($this->judge("$name.$field", $field, $around), $secrets)) {
+            $verdict = $this->judge("$name.$field", $field, $around);
+            if ($this->redacts($verdict, $secrets)) {
                 $parts[$i] = $head . self::REDACTED;
+            } elseif ($this->scrubs($verdict, $secrets) && preg_match('//u', $value = substr($part, $end + 4))) {
+                $parts[$i] = $head . Scrub::text($value);
             }
         }
         return $boundary . implode("\r\n" . $boundary, $parts);
@@ -399,78 +423,137 @@ final class Redaction
     /** An encoded OTLP Resource. */
     public function resource(#[\SensitiveParameter] string $resource, bool $secrets = false): string
     {
-        return $this->skips($resource, $secrets) ? $resource
-            : self::rewrite($resource, [1 => $this->attributes('resource', $secrets)]);
+        return $this->attributes($resource, 1, 'resource', $secrets);
     }
 
     /** An encoded InstrumentationScope. */
     public function scope(#[\SensitiveParameter] string $scope, bool $secrets = false): string
     {
-        return $this->skips($scope, $secrets) ? $scope
-            : self::rewrite($scope, [3 => $this->attributes('scope', $secrets)]);
+        return $this->attributes($scope, 3, 'scope', $secrets);
     }
 
     /** An encoded Span. */
     public function span(#[\SensitiveParameter] string $span, bool $secrets = false): string
     {
-        if ($this->skips($span, $secrets)) {
+        if ($this->skips($secrets)) {
             return $span;
         }
         $kind = Wire::one($span, [6 => 0], PHP_INT_MAX)[6] ?? 0;
-        $event = $this->attributes('event', $secrets);
-        $link = $this->attributes('link', $secrets);
-        $edits = [
-            9 => $this->attributes('span', $secrets, $kind),
-            11 => static fn(string $bytes): string => self::rewrite($bytes, [3 => $event]),
-            13 => static fn(string $bytes): string => self::rewrite($bytes, [4 => $link]),
-        ];
-        if ($this->redacts($this->judge('span.status.message', ''), $secrets)) {
-            $edits[15] = static fn(string $bytes): string => self::rewrite($bytes,
-                [2 => static fn(string $message): string => $message === '' ? '' : self::REDACTED]);
+        $status = $this->judge('span.status.message', '');
+        return self::rewrite($this->attributes($span, 9, 'span', $secrets, $kind), [
+            11 => fn(string $event): string => $this->attributes($event, 3, 'event', $secrets),
+            13 => fn(string $link): string => $this->attributes($link, 4, 'link', $secrets),
+            15 => fn(string $bytes): string => self::rewrite($bytes, [2 => fn(string $message): string => match (true) {
+                $message === '' => '',
+                $this->redacts($status, $secrets) => self::REDACTED,
+                $this->scrubs($status, $secrets) => Scrub::text($message),
+                default => $message,
+            }]),
+        ]);
+    }
+
+    private function skips(bool $secrets): bool
+    {
+        return !$secrets && !$this->rules && !$this->identity;
+    }
+
+    /** $message with its attributes, field $tag, redacted. */
+    private function attributes(#[\SensitiveParameter] string $message, int $tag, string $scope, bool $secrets,
+        ?int $kind = null): string
+    {
+        return $this->skips($secrets) ? $message : self::rewrite($message, [$tag => fn(string $bytes): string
+            => $this->attribute($bytes, $scope, $kind, $secrets, static fn(): bool => self::mysql($message, $tag))]);
+    }
+
+    /** Whether the attributes of $message name MariaDB's dialect. */
+    private static function mysql(string $message, int $tag): bool
+    {
+        foreach (Wire::fields($message, PHP_INT_MAX) as [$field, , $bytes]) {
+            if ($field === $tag) {
+                $attribute = Wire::one($bytes, [1 => 2, 2 => 2]);
+                if (in_array($attribute[1] ?? '', ['db.system.name', 'db.system'], true)
+                    && in_array(Wire::one($attribute[2] ?? '', self::VALUE)[1] ?? '', ['mysql', 'mariadb'], true)) {
+                    return true;
+                }
+            }
         }
-        return self::rewrite($span, $edits);
+        return false;
     }
 
-    /** OTLP writes attribute keys as they are: bytes that hold no secret name hold no secret attribute. */
-    private function skips(string $bytes, bool $secrets): bool
-    {
-        return $secrets ? !Otlp::secret($bytes) : !$this->rules && !$this->identity;
-    }
-
-    /** @return \Closure(string):string */
-    private function attributes(string $scope, bool $secrets, ?int $kind = null): \Closure
-    {
-        return fn(string $bytes): string => $this->attribute($bytes, $scope, $kind, $secrets);
-    }
-
-    private function attribute(#[\SensitiveParameter] string $bytes, string $scope, ?int $kind, bool $secrets): string
+    /** @param \Closure():bool $mysql */
+    private function attribute(#[\SensitiveParameter] string $bytes, string $scope, ?int $kind, bool $secrets,
+        \Closure $mysql): string
     {
         $attribute = Wire::one($bytes, [1 => 2, 2 => 2]);
         $key = $attribute[1] ?? '';
-        $value = Wire::one($attribute[2] ?? '', [1 => 2, 2 => 0, 3 => 0, 4 => 1, 5 => 2, 6 => 2, 7 => 2, 8 => 0]);
+        $value = Wire::one($attribute[2] ?? '', self::VALUE);
         $text = $value[1] ?? (isset($value[3]) ? (string) $value[3] : null);
         // Structure: routes, methods, selectors and response measurements name what a trace is.
         if (!$value || ($text !== null && Traces::readable("#$scope.", $kind, $key, $text))) {
             return $bytes;
         }
-        if ($this->redacts($this->judge("$scope.$key", $key), $secrets)) {
-            $new = self::REDACTED;
-        } elseif (!$secrets && $this->identity && (string) $text !== '' && isset(self::IDENTITY_ATTRIBUTES[$key])) {
-            $new = $this->hmac(self::IDENTITY_ATTRIBUTES[$key], $text);
+        $path = "$scope.$key";
+        $verdict = $this->judge($path, $key);
+        $domain = $secrets || !$this->identity ? null : self::IDENTITY_ATTRIBUTES[$key] ?? null;
+        if ($this->redacts($verdict, $secrets)) {
+            $new = self::text(self::REDACTED);
+        } elseif ($domain !== null) {
+            $new = (string) $text === '' ? $attribute[2] : self::text($this->hmac($domain, $text));
+        } elseif (!$secrets && !$this->rules) {
+            return $bytes;
+        } elseif (isset($value[1]) && ($key === 'db.query.text' || $key === 'db.statement') && $value[1] !== ''
+            && $value[1][0] !== '{' && $value[1][0] !== '[') {
+            // Column rules apply here too; one that names the attribute already decided.
+            $new = $verdict[0] >= 0 ? $attribute[2]
+                : self::text($this->statement($path, $value[1], $mysql(), $verdict, $secrets));
         } else {
-            return $secrets && isset($value[6]) ? self::nested($bytes) : $bytes;
+            $new = $this->nested($attribute[2], $path, $verdict, $secrets);
         }
-        return self::rewrite($bytes, [2 => static fn(): string => Pb::bytes(1, $new)]);
+        return self::rewrite($bytes, [2 => static fn(): string => $new]);
     }
 
-    /** Secret names inside a map-valued attribute. */
-    private static function nested(#[\SensitiveParameter] string $attribute): string
+    private static function text(#[\SensitiveParameter] string $text): string
     {
-        return self::rewrite($attribute, [2 => static fn(string $value): string => self::rewrite($value,
-            [6 => static fn(string $list): string => self::rewrite($list, [1 => static function (string $item): string {
-                return Otlp::secret(Wire::one($item, [1 => 2])[1] ?? '')
-                    ? self::rewrite($item, [2 => static fn(): string => Pb::bytes(1, self::REDACTED)])
-                    : self::nested($item);
-            }])])]);
+        return Pb::bytes(1, $text);
+    }
+
+    private function statement(string $path, #[\SensitiveParameter] string $sql, bool $mysql, array $around,
+        bool $secrets): string
+    {
+        return Sql::mask($sql, $mysql, $secrets ? Sql::SCRUB : Sql::KEEP,
+            function (string $column, bool $secret) use ($path, $around, $secrets): int {
+                $verdict = $this->judge("$path.$column", $column, $around);
+                $verdict[1] = $verdict[1] || $secret;
+                // A rule counts in both passes: the first may not have come here.
+                return match (true) {
+                    $verdict[0] >= 0 => $this->rules[$verdict[0]][0] ? Sql::KEEP : Sql::REDACT,
+                    $this->redacts($verdict, $secrets) => Sql::REDACT,
+                    default => $secrets ? Sql::SCRUB : Sql::NESTED,
+                };
+            });
+    }
+
+    /** What an AnyValue holds, by its path below the attribute: `span.app.config.value`, `span.app.items[].id`. */
+    private function nested(#[\SensitiveParameter] string $value, string $path, array $verdict, bool $secrets,
+        int $depth = 0): string
+    {
+        if ($depth > 32) {
+            throw new UnexpectedValueException('OTLP value nested too deeply'); // as OtlpValue refuses it
+        }
+        $visit = fn(string $inner, string $path, array $verdict): string => $inner === '' ? ''
+            : ($this->redacts($verdict, $secrets) ? self::text(self::REDACTED)
+                : $this->nested($inner, $path, $verdict, $secrets, $depth + 1));
+        return self::rewrite($value, [
+            1 => fn(string $text): string => $this->scrubs($verdict, $secrets) ? Scrub::text($text) : $text,
+            5 => function (string $list) use ($path, $verdict, $visit): string {
+                $verdict = $this->judge("{$path}[]", '', $verdict);
+                return self::rewrite($list, [1 => static fn(string $item): string => $visit($item, "{$path}[]", $verdict)]);
+            },
+            6 => fn(string $map): string => self::rewrite($map, [1 => function (string $item) use ($path, $verdict, $visit): string {
+                $key = Wire::one($item, [1 => 2])[1] ?? '';
+                $verdict = $this->judge("$path.$key", $key, $verdict);
+                return self::rewrite($item, [2 => static fn(string $inner): string => $visit($inner, "$path.$key", $verdict)]);
+            }]),
+        ]);
     }
 }

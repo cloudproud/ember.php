@@ -89,8 +89,41 @@ final class JsonRedaction
         if ($this->redaction->redacts($verdict, $this->secrets)) {
             $this->out .= substr($this->text, $this->copied, $start - $this->copied) . '"' . Redaction::REDACTED . '"';
             $this->copied = $this->at;
+        } elseif ($first === '"' && $this->redaction->scrubs($verdict, $this->secrets)) {
+            $raw = substr($this->text, $start, $this->at - $start);
+            if (Scrub::mayHold($raw)) {
+                $text = self::decoded($raw, $ended);
+                $new = Scrub::text($text);
+                if ($new !== $text) {
+                    $this->out .= substr($this->text, $this->copied, $start - $this->copied)
+                        . json_encode($new, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+                            | JSON_UNESCAPED_LINE_TERMINATORS);
+                    $this->copied = $this->at;
+                }
+            }
         }
         return $ended ? 0 : self::END;
+    }
+
+    /** The text of a JSON string; of one cut by the capture limit, up to its last whole escape. */
+    private static function decoded(#[\SensitiveParameter] string $raw, bool $ended): string
+    {
+        $raw = HttpText::lossy($raw);
+        if ($ended) {
+            return json_decode($raw) ?? '';
+        }
+        // A cut escape is at most `\uXXXX\uXXX`.
+        for ($n = strlen($raw), $tries = 0; $n > 0 && $tries <= 12; --$n) {
+            if ($n < strlen($raw) && (ord($raw[$n]) & 0xc0) === 0x80) {
+                continue;
+            }
+            $text = json_decode(substr($raw, 0, $n) . '"');
+            if (is_string($text)) {
+                return $text;
+            }
+            ++$tries;
+        }
+        return '';
     }
 
     private function object(string $path, array $verdict, int $depth): int

@@ -33,12 +33,16 @@ final class HttpScope
         return $this->fields . $this->containers;
     }
 
-    public function operation(string $operation): string
+    /**
+     * detect::operation::normalized. The method holds no space, so the text separates it from the route again.
+     *
+     * @return array{string,string} The method and route.
+     */
+    public function operation(string $method, string $route): array
     {
-        if (strlen($operation) > 256 && mb_strlen($operation, 'UTF-8') > 256) {
-            $operation = mb_substr($operation, 0, 256, 'UTF-8') . '…';
-        }
-        $parts = preg_split('~([ /])~', $operation, -1, PREG_SPLIT_DELIM_CAPTURE);
+        $method = self::cut($method, 32);
+        $route = self::cut($route, 256 - 1 - mb_strlen($method, 'UTF-8'));
+        $parts = preg_split('~([ /])~', "$method $route", -1, PREG_SPLIT_DELIM_CAPTURE);
         if ($parts === false) {
             throw new UnexpectedValueException('Invalid HTTP operation');
         }
@@ -53,7 +57,12 @@ final class HttpScope
         if (strlen($result) > 1024) {
             throw new UnexpectedValueException('Oversize HTTP operation');
         }
-        return $result;
+        return explode(' ', $result, 2);
+    }
+
+    private static function cut(string $text, int $max): string
+    {
+        return strlen($text) > $max && mb_strlen($text, 'UTF-8') > $max ? mb_substr($text, 0, $max, 'UTF-8') . '…' : $text;
     }
 
     /** @param iterable<string,string> $pairs */

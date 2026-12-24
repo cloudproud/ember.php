@@ -4,6 +4,8 @@
 declare(strict_types=1);
 
 use Ember\Protobuf as Pb;
+use Ember\Pure\Hashes;
+use Ember\Pure\HttpScope;
 use Ember\Pure\Producer;
 use Ember\Pure\Redaction;
 use Ember\Pure\Wire;
@@ -26,17 +28,18 @@ function event(string $bytes): array
 {
     $event = fields($bytes);
     $out = [];
-    foreach ([1 => 'id', 3 => 'trace_id', 5 => 'trace_sampled', 6 => 'source', 7 => 'operation', 8 => 'unmatched',
+    foreach ([1 => 'id', 3 => 'trace_id', 5 => 'trace_sampled', 6 => 'source', 8 => 'unmatched',
         10 => 'client_address', 11 => 'principal', 17 => 'actor'] as $tag => $name) {
         if (isset($event[$tag])) {
             $out[$name] = $tag === 5 || $tag === 8 ? $event[$tag][0] === 1 : $event[$tag][0];
         }
     }
+    $out['operation'] = pairs($event[19]);
     foreach ($event[9] as $bytes) {
         $part = fields($bytes);
         $out['parts'][] = array_filter([
             'name' => $part[1][0], 'source_wide' => ($part[2][0] ?? 0) === 1, 'encoding' => ENCODINGS[$part[3][0] ?? 0],
-            'pairs' => array_map(static fn($pair) => [fields($pair)[1][0] ?? '', fields($pair)[2][0] ?? ''], $part[4] ?? []),
+            'pairs' => pairs($part[4] ?? []),
             'data' => $part[5][0] ?? '', 'truncated' => ($part[6][0] ?? 0) === 1, 'size' => $part[7][0] ?? 0,
             'origin' => ($part[8][0] ?? 0) === 1 ? 'ORIGIN_SERVICE' : '',
         ], static fn($value) => $value && $value !== 'ENCODING_UNSPECIFIED');
@@ -44,12 +47,24 @@ function event(string $bytes): array
     return $out;
 }
 
+/** An event as SDKs before 0.9.0 queued it: its operation one text in field 7. */
+function legacy(string $event, string $text): string
+{
+    $out = '';
+    foreach (Wire::fields($event) as [$tag, $type, $value]) {
+        $out .= ($tag === 8 ? Pb::str(7, $text) : '') . ($tag === 19 ? '' : ($type === 0 ? Pb::uint($tag, $value) : Pb::bytes($tag, $value)));
+    }
+    return str_contains($out, Pb::str(7, $text)) ? $out : $out . Pb::str(7, $text);
+}
+
 function expected(array $event): array
 {
     unset($event['ts'], $event['request']);
+    $pairs = static fn(array $pairs): array => array_map(static fn($pair) => [$pair['key'] ?? '', $pair['value'] ?? ''], $pairs);
+    $event['operation'] = $pairs($event['operation']);
     foreach ($event['parts'] as &$part) {
         if (isset($part['pairs'])) {
-            $part['pairs'] = array_map(static fn($pair) => [$pair['key'] ?? '', $pair['value'] ?? ''], $part['pairs']);
+            $part['pairs'] = $pairs($part['pairs']);
         }
         if (isset($part['data'])) {
             $part['data'] = base64_decode($part['data'], true);
@@ -116,8 +131,40 @@ foreach (json_decode(file_get_contents($argv[1] . '/vectors/php-http.json'), tru
     $item = Wire::one($sealed[11], [2 => 2, 4 => 2]);
     $observation = fields($item[2]);
     check($dropped === 0 && strlen($item[4]) === strlen($events[0]) + 16, "$name: sealed evidence");
-    check($observation[6][0] === $want['operation'] && ($observation[7][0] ?? 0) === (int) ($want['unmatched'] ?? false)
+    check($observation[1][0] === 2 && pairs($observation[20]) === $want['operation'] && ($observation[7][0] ?? 0) === (int) ($want['unmatched'] ?? false)
         && $observation[15][0] === $want['parts'][4]['pairs'][0][1], "$name: observation");
+
+    // The same request, queued by an SDK before 0.9.0.
+    [[, $method], [, $route]] = $want['operation'];
+    $old = Wire::one($producer->seal(Pb::bytes(1, Pb::bytes(1, legacy($events[0], "$method $route"))), $dropped), [11 => 2]);
+    $old = Wire::one($old[11], [2 => 2, 4 => 2]);
+    check($dropped === 0 && $old[2] === $item[2] && strlen($old[4]) === strlen($item[4]), "$name: queued by an older SDK");
     ++$passed;
+}
+
+// An older event without a path has the root route; one whose text names no operation is counted, not silently lost.
+foreach (['GET ' => [0, '/'], 'GET /a b' => [0, '/a b'], 'GET' => [1, null], ' /a' => [1, null]] as $text => [$lost, $route]) {
+    $sealed = $producer->seal(Pb::bytes(1, Pb::bytes(1, legacy($events[0], $text))), $dropped);
+    check($dropped === $lost && ($sealed === '') === ($lost === 1), "'$text': $dropped dropped");
+    if ($route !== null) {
+        $observation = fields(Wire::one(Wire::one($sealed, [11 => 2])[11], [2 => 2])[2]);
+        check(pairs($observation[20])[1] === ['route', $route] && !isset($observation[6]), "'$text': operation");
+    }
+}
+
+// detect::operation::normalized: identifiers per value, counted in the text, and a cut that keeps the route.
+foreach ([
+    ['POST', '/api/users/42', ['POST', '/api/users/{num}'], 'operation.4'],
+    ['POST', '/a/7/', ['POST', '/a/{num}/'], 'operation.3'],
+    ['GET', '/a b c', ['GET', '/a b c'], null],
+    ['GET', '/{unmatched}', ['GET', '/{unmatched}'], null],
+    ['POST', '/' . str_repeat('é/', 200), ['POST', '/' . str_repeat('é/', 125) . '…'], null],
+    [str_repeat('M', 300), '/admin', [str_repeat('M', 32) . '…', '/admin'], null],
+] as [$method, $route, $want, $field]) {
+    $scope = new HttpScope(new Hashes(random_bytes(32)));
+    $got = $scope->operation($method, $route);
+    check($got === $want, json_encode($got, JSON_UNESCAPED_UNICODE));
+    $keys = array_map(static fn(string $bytes): string => fields($bytes)[1][0], fields($scope->bytes())[1] ?? []);
+    check($keys === ($field === null ? [] : [$field]), "$route: " . json_encode($keys));
 }
 echo "Verified $passed HTTP vectors on PHP ", PHP_VERSION, " through the SDK and the pure producer\n";

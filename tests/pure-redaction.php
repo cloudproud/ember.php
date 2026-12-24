@@ -22,9 +22,12 @@ const ENCODINGS = ['ENCODING_UNSPECIFIED' => 0, 'ENCODING_PAIRS' => 1, 'ENCODING
 /** A protojson Event, encoded. */
 function encoded(array $event): string
 {
-    $out = Pb::str(6, $event['source']) . Pb::str(7, $event['operation']);
+    $out = Pb::str(6, $event['source']);
+    foreach ($event['operation'] as $pair) {
+        $out .= Pb::pair(19, $pair['key'], $pair['value']);
+    }
     foreach ($event['parts'] as $part) {
-        $pairs = array_map(static fn(array $pair): string => Pb::bytes(4, Pb::str(1, $pair['key']) . Pb::str(2, $pair['value'])),
+        $pairs = array_map(static fn(array $pair): string => Pb::pair(4, $pair['key'], $pair['value']),
             $part['pairs'] ?? []);
         $out .= Pb::bytes(9, Pb::str(1, $part['name']) . Pb::uint(2, (int) ($part['source_wide'] ?? false))
             . Pb::uint(3, ENCODINGS[$part['encoding']]) . implode('', $pairs)

@@ -42,6 +42,15 @@ function fields(string $bytes): array
     return $out;
 }
 
+/** The KeyValue messages as `[key, value]`. */
+function pairs(array $messages): array
+{
+    return array_map(static function (string $pair): array {
+        $pair = fields($pair);
+        return [$pair[1][0] ?? '', $pair[2][0] ?? ''];
+    }, $messages);
+}
+
 /** The spans of an encoded ExportTraceServiceRequest, in order. */
 function spans(string $otlp): array
 {
@@ -187,7 +196,7 @@ function checkRedactionCase(string $name, array $case, array $evidence): void
     check(count($evidence) === 2, "$name: expected an event and a span, got " . count($evidence));
     $all = implode("\n", $evidence);
     check(preg_match('/gone-\w+/', $all, $m) === 0, "$name: " . ($m[0] ?? '') . ' left the producer');
-    foreach (array_merge($case[6], ['POST /index.php', 'status']) as $value) {
+    foreach (array_merge($case[6], ['method', 'POST', 'route', '/index.php', 'status']) as $value) {
         check(strpos($all, $value) !== false, "$name: $value is missing");
     }
 }

@@ -12,7 +12,9 @@ $socket = stream_socket_server('udg://' . $path, $errno, $error, STREAM_SERVER_B
 stream_set_blocking($socket, false);
 try {
     $previous = null;
-    foreach (['/orders/{id}', null] as $route) {
+    // "GET http://shop.test HTTP/1.1" has no path; without a script either, the route is the root.
+    foreach ([['/orders/{id}', '/orders/42', '/index.php', '/orders/{id}'], [null, '/orders/42', '/index.php', '/index.php'],
+        [null, '', '', '/']] as [$route, $uri, $script, $named]) {
         $client = new Client(new Config($path));
         $client->startScope();
         $id = ember_trace_id();
@@ -22,15 +24,16 @@ try {
         if ($route !== null) {
             ember_set_route($route);
         }
-        $client->finishHttp(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/orders/42',
-            'SCRIPT_NAME' => '/index.php', 'REQUEST_TIME_FLOAT' => microtime(true)], '', 200, 17);
+        $client->finishHttp(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $uri,
+            'SCRIPT_NAME' => $script, 'REQUEST_TIME_FLOAT' => microtime(true)], '', 200, 17);
         if (Client::current() !== null || ember_trace_id() !== null) {
             throw new RuntimeException('Finished scope leaked into the next request');
         }
         foreach (['start', 'http', 'end'] as $kind) {
             $bytes = stream_socket_recvfrom($socket, 196608);
             if (!$bytes || strpos($bytes, $id) === false
-                || ($kind === 'http' && strpos($bytes, 'GET ' . ($route ?? '/index.php')) === false)) {
+                || ($kind === 'http' && strpos($bytes, "\x0a\x06method\x12\x03GET") === false)
+                || ($kind === 'http' && strpos($bytes, "\x0a\x05route\x12" . chr(strlen($named)) . $named) === false)) {
                 throw new RuntimeException("Wrong trace or route on $kind submission");
             }
         }

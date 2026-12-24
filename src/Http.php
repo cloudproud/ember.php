@@ -38,7 +38,8 @@ final class Http
         $method = \strtr(self::serverVar($s, 'REQUEST_METHOD'), 'abcdefghijklmnopqrstuvwxyz',
             'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
         $script = self::serverVar($s, 'SCRIPT_NAME');
-        $operation = $method . ' ' . ($route ?: ($script !== '' ? $script : $path));
+        // An absolute-form target can have no path, which means "/".
+        $template = $route ?: ($script !== '' ? $script : ($path !== '' ? $path : '/'));
         [$traceId, $sampled] = self::traceParent(self::serverVar($s, 'HTTP_TRACEPARENT'));
         $client = self::clientAddress($s, self::networks($config->trustedProxies));
         $actor = self::capActor($actor ?? self::actor($s, $config->actor, $client));
@@ -104,7 +105,7 @@ final class Http
             $sorted[] = $headers[$i];
         }
 
-        $event = static function (bool $withData) use ($id, $ts, $traceId, $sampled, $operation, $client,
+        $event = static function (bool $withData) use ($id, $ts, $traceId, $sampled, $method, $template, $client,
             $principal, $request, $path, $query, $sorted, $encoding, $data, $limit, $bodySize, $response,
             $actor, $unmatched): string {
             $parts = self::part('path', false, 1, [['uri', $path]])
@@ -113,9 +114,10 @@ final class Http
                 . self::part('body', false, $encoding, [], $withData ? $data : '', $bodySize > $limit, $bodySize)
                 . self::part('response', false, 1, $response, '', false, 0, 1);
             $event = Pb::str(1, $id) . Pb::uint(2, $ts) . Pb::str(3, $traceId) . Pb::uint(5, $sampled ? 1 : 0)
-                . Pb::str(6, 'http') . Pb::str(7, $operation) . Pb::uint(8, (int) $unmatched)
+                . Pb::str(6, 'http') . Pb::uint(8, (int) $unmatched)
                 . $parts . Pb::str(10, $client)
-                . Pb::str(11, $principal) . Pb::str(12, $request) . Pb::str(17, $actor);
+                . Pb::str(11, $principal) . Pb::str(12, $request) . Pb::str(17, $actor)
+                . Pb::pair(19, 'method', $method) . Pb::pair(19, 'route', $template);
             return "\x01" . Pb::bytes(1, $event);
         };
         $submission = $event(true);
@@ -207,7 +209,7 @@ final class Http
     {
         $p = Pb::str(1, $name) . Pb::uint(2, $sourceWide ? 1 : 0) . Pb::uint(3, $encoding);
         foreach ($pairs as [$k, $v]) {
-            $p .= Pb::bytes(4, Pb::str(1, $k) . Pb::str(2, $v));
+            $p .= Pb::pair(4, $k, $v);
         }
         $p .= ($data === '' ? '' : Pb::bytes(5, $data)) . Pb::uint(6, $truncated ? 1 : 0) . Pb::uint(7, $size)
             . Pb::uint(8, $origin);

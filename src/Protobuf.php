@@ -39,6 +39,12 @@ final class Protobuf
         return $v === '' ? '' : self::bytes($field, self::utf8($v));
     }
 
+    /** A KeyValue. */
+    public static function pair(int $field, string $key, string $value): string
+    {
+        return self::bytes($field, self::str(1, $key) . self::str(2, $value));
+    }
+
     public static function fixed64(int $field, int $v): string
     {
         return $v !== 0 ? self::varint($field << 3 | 1) . \pack('P', $v) : '';

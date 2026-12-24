@@ -13,9 +13,9 @@ $agent = new Agent();
 // One trace per request, named as its http event, however the request ends.
 $server = new Server($agent);
 $start = '$t = Ember\Client::current()->tracer("test"); $t->startSpan("step")->end(); ';
-$operation = static function (array $capture): string {
+$operation = static function (array $capture): array {
     check(count($capture['events']) === 1, 'Expected one http event');
-    return fields($capture['events'][0])[7][0];
+    return pairs(fields($capture['events'][0])[19]);
 };
 foreach ([
     'script' => ['', '/index.php', 0],
@@ -37,7 +37,7 @@ foreach ([
     check($root['kind'] === Span::KIND_SERVER && $root['trace'] === $capture['request'] && $root['status'] === $status
         && $root['attributes']['http.request.method'] === 'GET', "$name: server span");
     check(($root['attributes']['http.route'] ?? null) === $route, "$name: route " . json_encode($root['attributes']));
-    check($operation($capture) === 'GET ' . ($route ?? '/index.php'), "$name: event and trace disagree");
+    check($operation($capture) === [['method', 'GET'], ['route', $route ?? '/index.php']], "$name: event and trace disagree");
     foreach ($capture['spans'] as $span) {
         check($span === $root || $span['parent'] === $root['id'], "$name: {$span['name']} is no child of the request");
     }

@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.8.0
+composer require cloudproud/ember.php:0.9.0
 ```
 
 ## Pure PHP delivery
@@ -69,6 +69,10 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    `https` URL (plain `http` only on loopback unless `EMBER_ALLOW_INSECURE_HTTP=1`); an invalid one stops
    the worker. Empty uses the key's URL.
 
+   When updating from a version before 0.9.0, update the web process and the worker together, or the worker first. The
+   new worker delivers the requests an older SDK queued; an older worker drops those a newer SDK queued and counts
+   them in `dropped`.
+
    The worker, not the web process, removes values before it seals them: see [Redact values](#redact-values).
 
 `$client->backend()` reports the selected transport. `Client::stats()['sent']` counts local acceptance,
@@ -113,7 +117,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.8.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.9.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -181,7 +185,7 @@ ember.identity_key_file=/etc/ember/identity.key
 - **Invalid settings** or an unreadable key file stop delivery, never your service. The reason is in PHP's error log.
 
 With the native library, set them in `php.ini` or `Ember\Config`, and update the library with the SDK: one older
-than 0.7.0 sends nothing when they are set, and one older than 0.8.0 misses secrets inside other values. With the
+than 0.9.0 drops HTTP events. With the
 pure PHP queue, the **worker** applies them; the queue holds the original values, encrypted. `ember-php` reads them
 from the `php.ini` of the command line, which is often another file than the web server's, or takes them after the API
 URL (empty for the key's own). Quote the rules:
@@ -193,7 +197,7 @@ vendor/bin/ember-php drain /var/lib/ember/shop /etc/ember/shop.key shop '' 'quer
 The worker then reports the `reason` `redaction` for invalid settings and leaves the queue as it is.
 
 These settings do nothing with the host agent or `ember.so`. The agent holds the rules for the services it reports;
-set them there. Both need a build with Ember runtime 0.6.1 or later to find secrets inside other values.
+set them there. Both need a build with Ember runtime 0.7.0 or later; an older agent drops this SDK's HTTP events.
 
 ## Framework routes and sequential workers
 

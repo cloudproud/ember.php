@@ -143,7 +143,11 @@ final class Producer
                         if (strlen($raw) > Client::MAX_SUBMISSION + 16) {
                             throw new UnexpectedValueException('Oversize HTTP event');
                         }
-                        $pid = self::pid(Wire::one($raw, [13 => 2])[13] ?? null, 3);
+                        $event = Wire::one($raw, [7 => 2, 13 => 2]);
+                        $pid = self::pid($event[13] ?? null, 3);
+                        if (isset($event[7])) {
+                            $raw = HttpObservation::upgrade($raw, $event[7]);
+                        }
                         $raw = $this->redaction->event($raw);
                         $observation = $this->http->observe($raw);
                         // Only after observing: an observation keeps a secret's type, length and classes.

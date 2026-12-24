@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ember\Pure;
 
+use Ember\Otlp;
 use Ember\Protobuf as Pb;
 use UnexpectedValueException;
 
@@ -65,7 +66,7 @@ final class HttpScope
             if ($this->fieldCount === self::MAX_ITEMS) {
                 continue;
             }
-            $secret = HttpText::secret($key);
+            $secret = Otlp::secret($key);
             $this->field("$name.$key", $value, $secret);
             if ($name === 'query' && !$secret && count($this->query) < 8 && ($x = HttpText::decimal($value)) !== null) {
                 $this->query[] = [$key, $x];
@@ -201,7 +202,7 @@ final class HttpScope
             foreach ($children as $name => $item) {
                 $name = HttpText::name($prefixed ? substr($name, 1) : (string) $name);
                 if ($this->fieldCount < self::MAX_ITEMS) {
-                    $this->jsonValue("$key.$name", $item, $depth + 1, $secret || HttpText::secret($name), $prefixed);
+                    $this->jsonValue("$key.$name", $item, $depth + 1, $secret || Otlp::secret($name), $prefixed);
                 }
                 self::countKey($counts, $name);
             }

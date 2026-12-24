@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ember\Pure;
 
+use Ember\Otlp;
 use Ember\Protobuf as Pb;
 use InvalidArgumentException;
 use RuntimeException;
@@ -210,7 +211,7 @@ final class Redaction
                 }
             }
         }
-        return [$matched, $secret || HttpText::secret($name)];
+        return [$matched, $secret || Otlp::secret($name)];
     }
 
     /** @param array{int,bool} $verdict */
@@ -433,7 +434,7 @@ final class Redaction
     /** OTLP writes attribute keys as they are: bytes that hold no secret name hold no secret attribute. */
     private function skips(string $bytes, bool $secrets): bool
     {
-        return $secrets ? !HttpText::secret($bytes) : !$this->rules && !$this->identity;
+        return $secrets ? !Otlp::secret($bytes) : !$this->rules && !$this->identity;
     }
 
     /** @return \Closure(string):string */
@@ -467,7 +468,7 @@ final class Redaction
     {
         return self::rewrite($attribute, [2 => static fn(string $value): string => self::rewrite($value,
             [6 => static fn(string $list): string => self::rewrite($list, [1 => static function (string $item): string {
-                return HttpText::secret(Wire::one($item, [1 => 2])[1] ?? '')
+                return Otlp::secret(Wire::one($item, [1 => 2])[1] ?? '')
                     ? self::rewrite($item, [2 => static fn(): string => Pb::bytes(1, self::REDACTED)])
                     : self::nested($item);
             }])])]);

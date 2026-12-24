@@ -185,6 +185,13 @@ try {
     foreach (['kept-1', 'kept-2', 'kept-3', hash_hmac('sha256', 'user:u-1', $key), hash_hmac('sha256', 'address:192.0.2.1', $key)] as $value) {
         check(str_contains($all, $value), "$value is missing");
     }
+
+    foreach (redactionCases() as $name => $case) {
+        sendRedactionCase(new Client(new Config(service: 'shop', phpQueue: $queue)), $case);
+        $report = (new Worker($queue, $edge->keyFile, 'shop', redact: $case[0]))->runOnce();
+        check($report['reason'] === 'ok' && $report['accepted'] === 2, "$name: " . $report['reason']);
+        checkRedactionCase($name, $case, $edge->evidence(2));
+    }
 } finally {
     array_map('unlink', array_merge(glob("$queue/*"), array_filter(glob("$root/*"), 'is_file')));
     rmdir($queue);

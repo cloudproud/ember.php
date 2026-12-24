@@ -22,6 +22,11 @@ $identity = tempnam(sys_get_temp_dir(), 'ember');
 $log = tempnam(sys_get_temp_dir(), 'ember');
 file_put_contents($identity, " $secret\n");
 ini_set('error_log', $log);
+foreach (redactionCases() as $name => $case) {
+    sendRedactionCase(new Client(new Config('', 65536, [], true, 'shop', '', $edge->keyFile, 'shop', $argv[1], '', '',
+        $case[0])), $case);
+    checkRedactionCase($name, $case, $edge->evidence(2));
+}
 $request = static function (string $redact, string $identityKeyFile) use ($edge, $argv): void {
     $client = new Client(new Config('', 65536, [], true, 'shop', '', $edge->keyFile, 'shop', $argv[1], '', '', $redact,
         $identityKeyFile));

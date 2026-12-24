@@ -139,9 +139,23 @@ final class Otlp
         return $out;
     }
 
+    /** Whether a field's name makes its value secret (docs/contract.md, "Events"). */
+    public static function secret(string $name): bool
+    {
+        $name = \strtr($name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        foreach (['pass', 'pwd', 'secret', 'token', 'apikey', 'api_key', 'api-key', 'authorization', 'cookie',
+            'session'] as $part) {
+            if (\strpos($name, $part) !== false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * An encoded AnyValue: a string, bool, int, float, or a list of them (ArrayValue); anything else as its
-     * string form. A oneof member is written even when it holds its default.
+     * An encoded AnyValue: a string, bool, int, float, a list (ArrayValue), or an array with string keys
+     * (KeyValueList); anything else as its string form. A oneof member is written even when it holds its default.
+     * Producers do not look for secret names in maps inside lists, so every map leaves here without its secrets.
      */
     public static function value($v): string
     {
@@ -159,6 +173,13 @@ final class Otlp
         }
         if (\is_array($v)) {
             $values = '';
+            if (\array_filter(\array_keys($v), 'is_string')) {
+                foreach ($v as $key => $item) {
+                    $item = self::secret((string) $key) ? '[redacted]' : $item;
+                    $values .= Pb::bytes(1, Pb::str(1, (string) $key) . Pb::bytes(2, self::value($item)));
+                }
+                return Pb::bytes(6, $values);
+            }
             foreach ($v as $item) {
                 $values .= Pb::bytes(1, self::value($item));
             }

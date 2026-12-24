@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ember\Pure;
 
 use Ember\Client;
+use Ember\Otlp;
 use Ember\Protobuf as Pb;
 use Generator;
 use UnexpectedValueException;
@@ -274,7 +275,7 @@ final class Traces
         }
         $traits = Pb::uint(4, $type);
         $length = Pb::uint(6, $text === null ? 0 : \mb_strlen($text, 'UTF-8'));
-        if (HttpText::secret($key)) {
+        if (Otlp::secret($key)) {
             return $traits . Pb::uint(5, 1) . $length;
         }
         $bucket = $number === null ? null : HttpText::bucket($number);

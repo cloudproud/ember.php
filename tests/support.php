@@ -125,6 +125,64 @@ final class Agent
     }
 }
 
+/**
+ * The shared redaction policy as whole requests: rules, request, span attributes, then what the opened evidence must
+ * and must not hold. Every value is synthetic. Each request also sends a credential in `authorization` and `cookie`.
+ */
+function redactionCases(): array
+{
+    $json = 'application/json';
+    $form = 'application/x-www-form-urlencoded';
+    return [
+        'secret names' => ['', '/a?q=shoes&session_id=gone-1&value=blue-1', ['HTTP_X_API_KEY' => 'gone-2',
+            'HTTP_PROXY_AUTHORIZATION' => 'gone-3', 'HTTP_X_TRACE' => 'keep-1'], $json,
+            '{"user":{"Password":"gone-4","id":7},"token":{"value":"gone-5"},"value":"blue-2","list":[{"api_key":"gone-6","n":"keep-2"}]}',
+            ['app.token' => 'gone-7', 'app.value' => 'blue-3'],
+            ['shoes', 'blue-1', 'keep-1', '{"user":{"Password":"[redacted]","id":7},"token":{"value":"[redacted]"},"value":"blue-2",'
+                . '"list":[{"api_key":"[redacted]","n":"keep-2"}]}', 'blue-3']],
+        'secret names in a form' => ['', '/a', [], $form, 'user%5Bpass%5D=gone-1&value=blue-1&x=1', [],
+            ['user%5Bpass%5D=[redacted]&value=blue-1&x=1']],
+        'maps in attributes' => ['', '/a', [], '', '', [
+            'app.map' => ['password' => 'gone-1', 'value' => 'blue-1', 'deep' => ['API_KEY' => ['gone-2'], 'n' => 'keep-1']],
+            'app.items' => [['token' => 'gone-3', 'value' => 'blue-2'], ['list' => [['pwd' => 'gone-4', 'n' => 'keep-2']]]],
+            'app.list' => ['keep-3', 'keep-4']],
+            ['blue-1', 'keep-1', 'blue-2', 'keep-2', 'keep-3', 'keep-4', 'password', 'API_KEY']],
+        'a generic value by its path' => ['body.credential.value, body.**.entries[].value, header.x-value', '/a?value=blue-1',
+            ['HTTP_X_VALUE' => 'gone-1'], $json,
+            '{"credential":{"value":"gone-2","type":"keep-1"},"value":"blue-2","a":{"entries":[{"value":"gone-3","id":"keep-2"}]}}', [],
+            ['blue-1', '{"credential":{"value":"[redacted]","type":"keep-1"},"value":"blue-2",'
+                . '"a":{"entries":[{"value":"[redacted]","id":"keep-2"}]}}']],
+        'the last rule wins' => ['query.*, !query.limit, !query.session_id, span.*, !span.app.kept', '/a?q=gone-1&limit=keep-1&session_id=keep-2',
+            [], '', '', ['http.route' => '/orders/{id}', 'url.full' => 'https://x/?code=gone-2', 'app.map' => ['n' => 'gone-3'],
+                'app.kept' => 'keep-3'], ['keep-1', 'keep-2', 'keep-3', '/orders/{id}', 'url.full', 'app.map']],
+        'credentials under other names' => ['*credential* *private_key* *signature* span.url.full header.referer body',
+            '/a?X-Amz-Signature=gone-1&q=shoes', ['HTTP_REFERER' => 'https://x/?code=gone-2', 'HTTP_USER_AGENT' => 'keep-1'],
+            'text/plain', 'gone-3', ['app.private_key' => 'gone-4', 'app.credentials' => ['value' => 'gone-5'],
+                'url.full' => 'https://u:gone-6@x/'], ['shoes', 'keep-1', 'X-Amz-Signature', 'text/plain']],
+    ];
+}
+
+/** Sends one of {@see redactionCases()} through $client. */
+function sendRedactionCase(Ember\Client $client, array $case): void
+{
+    [, $uri, $headers, $type, $body, $attributes] = $case;
+    $client->startScope();
+    $client->tracer()->startSpan('step', Ember\Span::KIND_INTERNAL, $attributes)->end();
+    $client->finishHttp($headers + ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => $uri, 'SCRIPT_NAME' => '/index.php',
+        'CONTENT_TYPE' => $type, 'HTTP_AUTHORIZATION' => 'Bearer gone-auth', 'HTTP_COOKIE' => 'theme=gone-cookie',
+        'REQUEST_TIME_FLOAT' => microtime(true)], $body, 200, 2);
+}
+
+function checkRedactionCase(string $name, array $case, array $evidence): void
+{
+    check(count($evidence) === 2, "$name: expected an event and a span, got " . count($evidence));
+    $all = implode("\n", $evidence);
+    check(preg_match('/gone-\w+/', $all, $m) === 0, "$name: " . ($m[0] ?? '') . ' left the producer');
+    foreach (array_merge($case[6], ['POST /index.php', 'status']) as $value) {
+        check(strpos($all, $value) !== false, "$name: $value is missing");
+    }
+}
+
 /** PHP's own web server: a full request lifecycle, shutdown and fatal errors included. */
 final class Server
 {

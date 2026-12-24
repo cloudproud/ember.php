@@ -80,7 +80,7 @@ final class Span
         return $this->spanId;
     }
 
-    /** @param string|bool|int|float|array $value a list holds strings, bools, ints or floats */
+    /** @param string|bool|int|float|array $value a list, or a map with string keys; both can nest */
     public function setAttribute(string $key, $value): self
     {
         if ($this->end === null) {

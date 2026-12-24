@@ -37,18 +37,6 @@ final class HttpText
         return $s;
     }
 
-    public static function secret(string $name): bool
-    {
-        $name = strtolower($name);
-        foreach (['pass', 'pwd', 'secret', 'token', 'apikey', 'api_key', 'api-key', 'authorization', 'cookie',
-            'session'] as $part) {
-            if (str_contains($name, $part)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /** Unlike the SDK's header mapping, from_utf8_lossy replaces a broken multi-byte prefix as one unit. */
     public static function lossy(string $bytes): string
     {

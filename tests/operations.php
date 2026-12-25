@@ -27,7 +27,8 @@ function protojson(string $bytes): array
 
 $agent = new Agent();
 $server = new Server($agent, [], true);
-$load = '<?php require ' . var_export(dirname(__DIR__) . '/bootstrap.php', true) . '; ';
+// PHP before 8.4 names the requested path as the script here; a rewrite rule names the front controller.
+$load = '<?php $_SERVER["SCRIPT_NAME"] = "/index.php"; require ' . var_export(dirname(__DIR__) . '/bootstrap.php', true) . '; ';
 $results = [];
 foreach (json_decode(file_get_contents(__DIR__ . '/vectors/operations.json'), true)['cases'] as $case) {
     // A front controller, as a framework's router runs it: `/index.php` serves every path.

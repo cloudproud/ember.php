@@ -26,7 +26,8 @@ function protojson(string $bytes): array
 }
 
 $agent = new Agent();
-$server = new Server($agent);
+$server = new Server($agent, [], true);
+$load = '<?php require ' . var_export(dirname(__DIR__) . '/bootstrap.php', true) . '; ';
 $results = [];
 foreach (json_decode(file_get_contents(__DIR__ . '/vectors/operations.json'), true)['cases'] as $case) {
     // A front controller, as a framework's router runs it: `/index.php` serves every path.
@@ -39,7 +40,7 @@ foreach (json_decode(file_get_contents(__DIR__ . '/vectors/operations.json'), tr
     $code = $case['route'] === null && $case['response'] === 200 ? '' // a fallback that no router chose
         : 'ember_set_route(' . var_export($route, true) . ');';
     $code .= $ends === 'handler_failed' ? 'throw new Exception("synthetic");' : 'http_response_code(' . $case['response'] . ');';
-    file_put_contents($server->root . '/index.php', '<?php ' . $code);
+    file_put_contents($server->root . '/index.php', $load . $code);
     ['method' => $method, 'target' => $target] = $case['request'];
     $status = $server->send("$method $target HTTP/1.0\r\nHost: shop.test\r\nAuthorization: Bearer synthetic\r\n\r\n");
     check($status === (string) $case['status'], "{$case['name']}: answered $status");
@@ -49,7 +50,7 @@ foreach (json_decode(file_get_contents(__DIR__ . '/vectors/operations.json'), tr
 }
 
 // Without a router a 405 is the script's own answer.
-file_put_contents($server->root . '/index.php', '<?php http_response_code(405);');
+file_put_contents($server->root . '/index.php', $load . 'http_response_code(405);');
 $server->send("PUT /index.php HTTP/1.0\r\nHost: shop.test\r\n\r\n");
 $event = protojson($agent->capture()['events'][0]);
 check(!$event['unmatched'] && $event['operation'][1]['value'] === '/index.php', 'A 405 without a router');

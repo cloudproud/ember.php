@@ -211,8 +211,12 @@ final class Server
     /** @var resource */
     private $process;
 
-    /** @param array<string,string> $ini settings besides the SDK as auto_prepend_file */
-    public function __construct(Agent $agent, array $ini = [])
+    /**
+     * @param array<string,string> $ini settings besides the SDK as auto_prepend_file
+     * @param bool $rewrite run `/index.php` for every path, as a site's rewrite rule does; it has to load the SDK.
+     *     Without it, PHP before 8.4 answers a missing path with a dot, such as `/.env`, itself.
+     */
+    public function __construct(Agent $agent, array $ini = [], bool $rewrite = false)
     {
         $this->root = sys_get_temp_dir() . '/ember-web-' . bin2hex(random_bytes(8));
         mkdir($this->root);
@@ -220,11 +224,14 @@ final class Server
         $this->address = stream_socket_get_name($probe, false);
         fclose($probe);
         $command = [PHP_BINARY];
-        foreach ($ini + ['ember.socket' => $agent->path, 'auto_prepend_file' => __DIR__ . '/../bootstrap.php',
+        foreach ($ini + ['ember.socket' => $agent->path, 'auto_prepend_file' => $rewrite ? '' : __DIR__ . '/../bootstrap.php',
             'display_errors' => '0', 'log_errors' => '0', 'memory_limit' => '32M'] as $key => $value) {
             array_push($command, '-d', $key . '="' . $value . '"');
         }
         array_push($command, '-S', $this->address, '-t', $this->root);
+        if ($rewrite) {
+            $command[] = $this->root . '/index.php';
+        }
         $this->process = proc_open($command, [2 => ['file', '/dev/null', 'w']], $pipes);
         for ($i = 0; $i < 100 && !($up = @stream_socket_client('tcp://' . $this->address)); ++$i) {
             usleep(20000);

@@ -1,5 +1,5 @@
 <?php
-// tests/vectors/fingerprint.json as requests to PHP's own web server, and how long a request took. PHP 7.4 and later.
+// proto/vectors/fingerprint.json as requests to PHP's own web server, and how long a request took. PHP 7.4 and later.
 declare(strict_types=1);
 
 use Ember\Client;
@@ -18,7 +18,7 @@ $pairs = static function (Agent $agent): array {
     return $pairs;
 };
 $agent = new Agent();
-$vectors = json_decode(file_get_contents(__DIR__ . '/vectors/fingerprint.json'), true)['vectors'];
+$vectors = json_decode(file_get_contents(__DIR__ . '/../data/runtime/proto/vectors/fingerprint.json'), true)['vectors'];
 foreach ($vectors as $case) {
     // The vectors' peer is 10.0.0.1, this one 127.0.0.1.
     $server = new Server($agent, [

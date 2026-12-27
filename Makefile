@@ -25,7 +25,7 @@ lint:
 
 test: test-sdk test-native $(if $(filter 1,$(PURE)),test-pure)
 
-test-sdk:
+test-sdk: runtime
 	$(COMPOSER) dump-autoload --no-plugins --no-scripts --quiet
 	$(PHP) tests/scopes.php
 	$(PHP) tests/spans.php

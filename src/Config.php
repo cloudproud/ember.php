@@ -41,6 +41,11 @@ final class Config
     public $redact;
     /** @var string absolute path of the HMAC key for users, client addresses and actors; applies where $redact does */
     public $identityKeyFile;
+    /**
+     * @var string the request header in which a proxy of $trustedProxies passes the JA4 digest of the client's TLS
+     * handshake, such as `Client-JA4`; '' for none. The proxy must overwrite what a client sends under that name.
+     */
+    public $ja4Header;
 
     /**
      * @param string[]|string $trustedProxies a list, or comma-separated as `ember.trusted_proxies` writes them
@@ -58,7 +63,8 @@ final class Config
         string $phpQueue = '',
         string $apiUrl = '',
         string $redact = '',
-        string $identityKeyFile = ''
+        string $identityKeyFile = '',
+        string $ja4Header = ''
     ) {
         $this->socket = $socket;
         $this->captureLimit = \max(0, $captureLimit);
@@ -73,13 +79,14 @@ final class Config
         $this->apiUrl = $apiUrl;
         $this->redact = $redact;
         $this->identityKeyFile = $identityKeyFile;
+        $this->ja4Header = $ja4Header;
     }
 
     /**
      * The settings of php.ini (get_cfg_var, so `.htaccess` and `ini_set()` cannot change them): `ember.enabled`,
      * `ember.socket`, `ember.capture_limit`, `ember.trusted_proxies`, `ember.actor`, `ember.key_file`, `ember.node`,
-     * `ember.native_library`, `ember.php_queue`, `ember.api_url`, `ember.redact` and `ember.identity_key_file`, with the
-     * defaults above when unset.
+     * `ember.native_library`, `ember.php_queue`, `ember.api_url`, `ember.redact`, `ember.identity_key_file` and
+     * `ember.ja4_header`, with the defaults above when unset.
      */
     public static function fromIni(): self
     {
@@ -98,7 +105,8 @@ final class Config
             (string) \get_cfg_var('ember.php_queue'),
             (string) \get_cfg_var('ember.api_url'),
             (string) \get_cfg_var('ember.redact'),
-            (string) \get_cfg_var('ember.identity_key_file')
+            (string) \get_cfg_var('ember.identity_key_file'),
+            (string) \get_cfg_var('ember.ja4_header')
         );
     }
 

@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.9.0
+composer require cloudproud/ember.php:0.10.0
 ```
 
 ## Pure PHP delivery
@@ -69,7 +69,7 @@ SHA-256. PHP 8.5+ uses OpenSSL directly. `Ember\Pure\Worker::missing()` lists mi
    `https` URL (plain `http` only on loopback unless `EMBER_ALLOW_INSECURE_HTTP=1`); an invalid one stops
    the worker. Empty uses the key's URL.
 
-   When updating from a version before 0.9.0, update the web process and the worker together, or the worker first. The
+   When updating from a version before 0.10.0, update the web process and the worker together, or the worker first. The
    new worker delivers the requests an older SDK queued; an older worker drops those a newer SDK queued and counts
    them in `dropped`.
 
@@ -117,7 +117,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.9.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.10.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -152,7 +152,8 @@ ember.redact="query.*, !query.limit, header.referer, body.**.email"
 ember.identity_key_file=/etc/ember/identity.key
 ```
 
-- **Rules** are separated by commas or spaces: `path.uri`, `query.NAME`, `header.NAME` and `body.FIELD` for requests, and
+- **Rules** are separated by commas or spaces: `path.uri`, `query.NAME`, `header.NAME`, `body.FIELD` and
+  `fingerprint.KEY` for requests, and
   `span.KEY`, `event.KEY`, `link.KEY`, `resource.KEY`, `scope.KEY` and `span.status.message` for spans. `*` matches
   any characters, `**.` any number of levels, and `items[]` the elements of a list. A rule for an object covers
   everything in it. `!` keeps what a rule matches. The last matching rule wins.
@@ -176,7 +177,8 @@ ember.identity_key_file=/etc/ember/identity.key
   a column. Ember then no longer compares those values.
 - **Map attributes** (`['password' => ..., 'id' => 7]`), also in lists, lose the values under secret names before
   they reach any transport. No rule keeps those.
-- **Never redacted**: route templates, field names and span names. Keep secrets out of them. An `ember.actor` read from
+- **Never redacted**: route templates, the path of a request no route matched, field names and span names. Keep secrets
+  out of them. An `ember.actor` read from
   a credential, such as `cookie:NAME`, is sealed as it is without an identity key: set one or choose another actor.
 - **Identity key**: a file with 32 to 1,024 bytes of secret text, such as the output of `openssl rand -hex 32`.
   Principals, client addresses and actors then become `HMAC-SHA256(key, "user:" + value)` (`address:`, `actor:`),
@@ -185,7 +187,8 @@ ember.identity_key_file=/etc/ember/identity.key
 - **Invalid settings** or an unreadable key file stop delivery, never your service. The reason is in PHP's error log.
 
 With the native library, set them in `php.ini` or `Ember\Config`, and update the library with the SDK: one older
-than 0.9.0 drops HTTP events. With the
+than 0.9.0 drops HTTP events, and one older than 0.10.0 leaves out the
+[client fingerprint](#client-fingerprint) and the duration. With the
 pure PHP queue, the **worker** applies them; the queue holds the original values, encrypted. `ember-php` reads them
 from the `php.ini` of the command line, which is often another file than the web server's, or takes them after the API
 URL (empty for the key's own). Quote the rules:
@@ -198,16 +201,56 @@ The worker then reports the `reason` `redaction` for invalid settings and leaves
 
 These settings do nothing with the host agent or `ember.so`. The agent holds the rules for the services it reports;
 set them there. Both need a build with Ember runtime 0.7.0 or later; an older agent drops this SDK's HTTP events.
+With a runtime before 0.8.0 they leave out the client fingerprint and the duration.
+
+## Client fingerprint
+
+Each HTTP event also says what the client's software shows of itself, so Ember finds a scanner that changes its address. It
+names software, never a person, and Ember stores only keyed hashes of the values outside the sealed evidence.
+
+| pair | what | when |
+|---|---|---|
+| `http.headers` | the names of the request's headers in the order received, without those that vary or that proxies add | Apache's PHP module, PHP-FPM behind Apache or nginx, and PHP's own web server |
+| `tls.ja4` | the JA4 digest of the client's TLS handshake | a trusted proxy passes it in the header you name |
+| `http.user_agent` | the `User-Agent` header, which Ember reads from the event's headers | always |
+| your own | what `ember_set_fingerprint()` adds | you call it |
+
+Other servers may mix the header names for each request, as Caddy does, so the SDK leaves them out there and in sequential
+workers. nginx 1.31 always passes `Host` first.
+
+PHP never sees the TLS handshake. If your proxy can compute its JA4 digest, name its header and trust the proxy, in
+`php.ini` or as `ja4Header:` and `trustedProxies:` of `Ember\Config`. The proxy must overwrite that header, or a client could
+claim any digest:
+
+```ini
+ember.trusted_proxies=10.0.0.0/8
+ember.ja4_header=Client-JA4
+```
+
+Add what only your service knows about the software, such as the version of your app. The last value of a key wins:
+
+```php
+ember_set_fingerprint('app.version', $_SERVER['HTTP_X_APP_VERSION'] ?? ''); // or $client->setFingerprint()
+```
+
+A key is 1 to 64 of `a-z0-9._-`, a value 1 to 1,024 bytes, and a request holds at most 32 pairs. Anything else is ignored.
+
+To send none of it, [redact](#redact-values) `fingerprint` and `header.user-agent`. The event also holds how long the request
+took and, with a valid `traceparent` header, the caller's span ID.
+
+**When you update from a version before 0.10.0**, requests that `ember_set_route('')` reports appear under their path instead
+of the script, and with `ember.so` nothing here changes until you use an extension build that sends it.
 
 ## Framework routes and sequential workers
 
 A router can call `ember_set_route('/orders/{order}')` with a declared template, never a request path or
 bound value. Use `ember_set_route('')` only when routing failed. Ember keeps the requested path as a field
-and marks explicit routing misses with response 404 or 405 as unmatched. A 405 on a declared route is unmatched
+and marks explicit routing misses with response 404 or 405 as unmatched. Their operation is the requested path, so a scan
+shows as the paths it tries; Ember never learns them. A 405 on a declared route is unmatched
 too and keeps the route; a 404 there is ordinary use. Without router context the operation still names the PHP script. With `ember.so`, use an extension build that also exposes `ember_set_route`.
 
 Requests follow Ember's operation standard 1.0 with full capture: an operation is the method and the declared route,
-or the script without one.
+or the script without one, or the path when routing failed.
 
 In a sequential worker without the extension, use a fresh client per unit. Call `startScope()` instead of
 `start()`, then `finish()` for a job or `finishHttp($server, $body, $status, $responseBytes)` for an HTTP

@@ -1,6 +1,6 @@
 <?php
 // Every HTTP case of the operation standard as a real request to PHP's own web server, judged by the standard's checker
-// (tests/conformance/operations.py, needs Python 3). PHP 7.4 and later, without Composer.
+// (proto/conformance/operations.py, needs Python 3). PHP 7.4 and later, without Composer.
 declare(strict_types=1);
 
 require __DIR__ . '/support.php';
@@ -22,6 +22,7 @@ function protojson(string $bytes): array
     }, $event[9]);
     return ['id' => $event[1][0], 'ts' => (string) $event[2][0], 'source' => $event[6][0], 'operationText' => $event[7][0] ?? '',
         'operation' => $keyed($event[19]), 'unmatched' => ($event[8][0] ?? 0) === 1, 'parts' => $parts,
+        'fingerprint' => $keyed($event[21] ?? []),
         'clientAddress' => $event[10][0] ?? '', 'request' => $event[12][0]];
 }
 
@@ -30,7 +31,7 @@ $server = new Server($agent, [], true);
 // PHP before 8.4 names the requested path as the script here; a rewrite rule names the front controller.
 $load = '<?php $_SERVER["SCRIPT_NAME"] = "/index.php"; require ' . var_export(dirname(__DIR__) . '/bootstrap.php', true) . '; ';
 $results = [];
-foreach (json_decode(file_get_contents(__DIR__ . '/vectors/operations.json'), true)['cases'] as $case) {
+foreach (json_decode(file_get_contents(__DIR__ . '/../data/runtime/proto/vectors/operations.json'), true)['cases'] as $case) {
     // A front controller, as a framework's router runs it: `/index.php` serves every path.
     $route = $case['route'] === null ? '' : preg_replace('/^\w+ /', '', $case['route']);
     $ends = $case['ends'] ?? '';
@@ -61,7 +62,7 @@ check($event['unmatched'] && $event['operation'][1]['value'] === '/orders/{id}',
 
 $file = tempnam(sys_get_temp_dir(), 'ember-operations-');
 file_put_contents($file, json_encode($results, JSON_THROW_ON_ERROR));
-exec('python3 ' . escapeshellarg(__DIR__ . '/conformance/operations.py') . ' cases ' . escapeshellarg($file) . ' 2>&1', $report, $exit);
+exec('python3 ' . escapeshellarg(__DIR__ . '/../data/runtime/proto/conformance/operations.py') . ' cases ' . escapeshellarg($file) . ' 2>&1', $report, $exit);
 unlink($file);
 check($exit === 0, implode("\n", $report));
 echo 'PHP ', PHP_VERSION, ': ', end($report), "\n";

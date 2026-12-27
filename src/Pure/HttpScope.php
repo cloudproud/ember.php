@@ -53,7 +53,9 @@ final class HttpScope
                 $this->field('operation.' . intdiv($i, 2), $word);
             }
         }
-        $result = implode('', $parts);
+        // A path a client chose can hold a zero byte, which no database stores.
+        $result = preg_replace('/\p{Cc}/u', "\u{fffd}", implode('', $parts))
+            ?? throw new UnexpectedValueException('Invalid HTTP operation');
         if (strlen($result) > 1024) {
             throw new UnexpectedValueException('Oversize HTTP operation');
         }

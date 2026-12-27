@@ -136,7 +136,7 @@ final class Agent
 
 /**
  * The shared redaction policy as whole requests: rules, request, span attributes, then what the opened evidence must
- * and must not hold. Every value is synthetic. Each request also sends a credential in `authorization` and `cookie`.
+ * and must not hold, and pairs of the fingerprint. Every value is synthetic. Each request also sends a credential in `authorization` and `cookie`.
  */
 function redactionCases(): array
 {
@@ -176,6 +176,9 @@ function redactionCases(): array
         'rules reach nested attributes' => ['span.app.config.value, span.app.items[].email', '/a', [], '', '', [
             'app.config' => ['value' => 'gone-1', 'color' => 'blue-1'], 'app.items' => [['email' => 'gone-2', 'sku' => 'keep-1']],
             'app.value' => 'blue-2'], ['blue-1', 'keep-1', 'blue-2']],
+        'the client fingerprint' => ['fingerprint, header.user-agent, span.ember.fingerprint.*', '/a', ['HTTP_USER_AGENT' => 'gone-1'],
+            '', '', ['ember.fingerprint.app.version' => 'gone-2'], ['user-agent', 'ember.fingerprint.app.version'],
+            ['app.version' => 'gone-3', 'app.build' => 'gone-4']],
         'a body without fields' => ['body', '/a', [], 'text/plain', 'gone-1', [], ['text/plain']],
     ];
 }
@@ -186,6 +189,9 @@ function sendRedactionCase(Ember\Client $client, array $case): void
     [, $uri, $headers, $type, $body, $attributes] = $case;
     $client->startScope();
     $client->tracer()->startSpan('step', Ember\Span::KIND_INTERNAL, $attributes)->end();
+    foreach ($case[7] ?? [] as $key => $value) {
+        $client->setFingerprint($key, $value);
+    }
     $client->finishHttp($headers + ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => $uri, 'SCRIPT_NAME' => '/index.php',
         'CONTENT_TYPE' => $type, 'HTTP_AUTHORIZATION' => 'Bearer gone-auth', 'HTTP_COOKIE' => 'theme=gone-cookie',
         'REQUEST_TIME_FLOAT' => microtime(true)], $body, 200, 2);
@@ -274,6 +280,8 @@ final class Edge
 {
     /** @var string */
     public $keyFile;
+    /** @var string[] the observation or redacted span of each item {@see self::evidence()} returned last */
+    public $observed = [];
     /** @var string */
     private $dir;
     /** @var resource */
@@ -308,7 +316,7 @@ final class Edge
     /** The opened evidence received since the last call, in order; waits up to $wait seconds for $count items. */
     public function evidence(int $count, float $wait = 10): array
     {
-        $out = [];
+        $out = $this->observed = [];
         for ($until = microtime(true) + $wait; count($out) < $count && microtime(true) < $until; usleep(20000)) {
             foreach (glob($this->dir . '/capture-*') as $file) {
                 $out = array_merge($out, $this->open(file_get_contents($file)));
@@ -343,6 +351,7 @@ final class Edge
                     substr($item[$sealed][0], -16), $batch[3][0] . $batch[8][0] . $n);
                 check($plain !== false, 'Cannot open the evidence');
                 $out[] = $plain;
+                $this->observed[] = $item[2][0];
             }
         }
         return $out;

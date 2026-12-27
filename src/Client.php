@@ -60,6 +60,12 @@ final class Client
     private $principal = '';
     /** @var string|null what {@see self::setActor()} set, over the configured actor key */
     private $actor;
+    /** @var array<string> what {@see self::setFingerprint()} set, by key */
+    private $fingerprint = [];
+    /** @var array{float,int} Unix seconds and hrtime when the client started */
+    private $clock;
+    /** @var int|null hrtime when the counting buffer ended, and with it the response */
+    private $endedAt;
     /** @var int bytes the script output through the counting buffer */
     private $size = 0;
     /** @var int the counting buffer's level (ob_get_status), -1 without one */
@@ -162,6 +168,7 @@ final class Client
                 $this->request = $request;
             }
             $this->started = true;
+            $this->clock = [\microtime(true), \hrtime(true)];
             self::$current = $this;
             if (!$scoped && \PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && isset($_SERVER['REQUEST_METHOD'])) {
                 $this->script = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
@@ -184,6 +191,9 @@ final class Client
                     }
                     if ($phase & \PHP_OUTPUT_HANDLER_FINAL) {
                         $this->ended = true;
+                        if (!($phase & \PHP_OUTPUT_HANDLER_CLEAN)) {
+                            $this->endedAt = \hrtime(true);
+                        }
                         if ($this->shutdown) {
                             $this->finish();
                         }
@@ -239,7 +249,8 @@ final class Client
                         }
                     }
                     $submission = Http::submission($this->server, $this->config, (string) $this->request,
-                        $this->principal, $this->actor, $size, $this->route, $body, $status);
+                        $this->principal, $this->actor, $size, $this->route, $body, $status, $this->fingerprint,
+                        $this->duration());
                     $submission === null ? self::$dropped++ : $this->send($submission);
                 }
                 $this->flush();
@@ -384,6 +395,17 @@ final class Client
         $this->root->end();
     }
 
+    /** Microseconds from the request's start to the end of its response, by the monotonic clock once the client started. */
+    private function duration(): int
+    {
+        $start = $this->server['REQUEST_TIME_FLOAT'] ?? null;
+        if (!\is_numeric($start)) {
+            return 0;
+        }
+        [$wall, $monotonic] = $this->clock;
+        return \max(0, (int) ((($this->endedAt ?? \hrtime(true)) - $monotonic) / 1e3 + ($wall - (float) $start) * 1e6));
+    }
+
     /** Records the principal the script authenticated for this request; the last call wins. */
     public function setPrincipal(string $principal): void
     {
@@ -397,6 +419,23 @@ final class Client
     public function setActor(string $actor): void
     {
         $this->actor = $actor;
+    }
+
+    /**
+     * Adds a pair to what this request's client software shows of itself, such as the version of an app; the last value of
+     * a key wins, also over what the SDK reads itself. Never name a user here. A key is 1 to 64 of `[a-z0-9._-]` and not
+     * `caller`, a value 1 to 1024 bytes; anything else, and a 33rd key, is ignored.
+     */
+    public function setFingerprint(string $key, string $value): void
+    {
+        if (\strlen($value) > Http::TRAIT_LIMIT || $key === 'caller' || !\preg_match('/^[a-z0-9._-]{1,64}$/D', $key)
+            || (!isset($this->fingerprint[$key]) && \count($this->fingerprint) >= Http::TRAITS)) {
+            return;
+        }
+        $value = Pb::utf8($value);
+        if ($value !== '' && \strlen($value) <= Http::TRAIT_LIMIT) {
+            $this->fingerprint[$key] = $value;
+        }
     }
 
     /**

@@ -148,7 +148,7 @@ final class Traces
             || ($s[7] ?? 0) < 0 || ($s[8] ?? 0) < 0) {
             throw new UnexpectedValueException('Invalid OTLP span');
         }
-        [$attributes, $dropped, $peer] = $this->attributes($s[9] ?? [], '#span.', 15, $kind);
+        [$attributes, $dropped, $peer, $traits, $agents] = $this->attributes($s[9] ?? [], '#span.', 15, $kind);
         $out = Pb::uint(1, 1) . Pb::bytes(2, $this->hash->id) . Pb::bytes(3, $s[1]) . Pb::bytes(4, $s[2])
             . ($parent === '' ? '' : Pb::bytes(5, $parent)) . Pb::uint(6, $s[16] ?? 0) . Pb::uint(7, $kind)
             . Pb::fixed64(8, $s[7] ?? 0) . Pb::fixed64(9, $s[8] ?? 0) . Pb::uint(10, $status[3] ?? 0)
@@ -186,6 +186,7 @@ final class Traces
         if ($kind === 1) {
             $out .= Pb::str(25, self::readableName($name));
         }
+        $out .= Fingerprint::encode(29, $traits, $agents, $this->hash);
         self::checkSize($out, $budget);
         return $out;
     }
@@ -285,18 +286,26 @@ final class Traces
 
     /**
      * @param ?int $kind the span's kind for span attributes, null for those of events, links and resources
-     * @return array{string, int, array} encoded attributes (field 0: validate only), dropped, CLIENT selectors
+     * @return array{string, int, array, list<array{string,string}>, list<string>} encoded attributes (field 0: validate
+     *         only), dropped, CLIENT selectors, a SERVER span's fingerprint pairs and user agents
      */
     private function attributes(array $items, string $domain, int $field, ?int $kind = null): array
     {
         $out = '';
         $kept = 0;
-        $peer = [];
+        $peer = $traits = $agents = [];
         foreach ($items as $item) {
             [$key, $value] = OtlpValue::attribute($item);
-            // Graph identities use the full list, including attributes beyond the cap. A repeated key is absent.
+            // Graph identities and fingerprints use the full list, including attributes beyond the cap. A repeated key is
+            // absent.
             if ($kind === 3 && \in_array($key, self::PEER, true)) {
                 $peer[$key] = \array_key_exists($key, $peer) ? null : $value;
+            } elseif ($kind === 2 && isset($value[1])) {
+                if ($key === 'user_agent.original') {
+                    $agents[] = $value[1];
+                } elseif (\str_starts_with($key, Fingerprint::ATTRIBUTE)) {
+                    $traits[] = [\substr($key, \strlen(Fingerprint::ATTRIBUTE)), $value[1]];
+                }
             }
             if (!$field || $kept === self::MAX_ITEMS || \strlen($key) > 256) {
                 continue;
@@ -310,7 +319,7 @@ final class Traces
             $out .= Pb::bytes($field, Pb::str(1, $key)
                 . ($shown ? Pb::bytes(2, $text) : $this->hidden($domain, $key, $value)));
         }
-        return [$out, \count($items) - $kept, $peer];
+        return [$out, \count($items) - $kept, $peer, $traits, $agents];
     }
 
     private function peer(array $attrs): string

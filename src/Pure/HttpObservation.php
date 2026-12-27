@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ember\Pure;
 
 use Ember\Client;
+use Ember\Http;
 use Ember\Protobuf as Pb;
 use UnexpectedValueException;
 
@@ -16,10 +17,11 @@ use UnexpectedValueException;
 final class HttpObservation
 {
     private const EVENT = [1 => 2, 2 => 0, 3 => 2, 5 => 0, 6 => 2, 8 => 0, 9 => 2, 10 => 2, 11 => 2, 12 => 2,
-        13 => 2, 17 => 2, 19 => 2];
+        13 => 2, 17 => 2, 19 => 2, 20 => 2, 21 => 2, 22 => 0];
     private const PART = [1 => 2, 2 => 0, 3 => 0, 4 => 2, 5 => 2, 6 => 0, 7 => 0, 8 => 0];
     private const PART_COUNT = 5;
     private const OPERATION = ['method', 'route'];
+    private const MAX_DURATION = 86_400_000_000; // A request that took longer than a day has no known duration.
 
     public function __construct(private readonly Hashes $hash)
     {
@@ -52,12 +54,14 @@ final class HttpObservation
     /** Encoded Event to encoded Observation. The sender handles the optional process stamp separately. */
     public function observe(#[\SensitiveParameter] string $event): string
     {
-        $e = self::message($event, self::EVENT, [9 => self::PART_COUNT, 19 => count(self::OPERATION)]);
+        $e = self::message($event, self::EVENT, [9 => self::PART_COUNT, 19 => count(self::OPERATION), 21 => Http::TRAITS]);
         $trace = $e[3] ?? '';
+        $parent = $e[20] ?? '';
         $sampled = $e[5] ?? 0;
         $operation = self::operation($e[19]);
         if (($e[6] ?? '') !== 'http' || count($e[9]) !== self::PART_COUNT
-            || !self::validId($trace) || !self::validId($e[12] ?? '') || strlen($e[17] ?? '') > 256
+            || !self::validId($trace) || !self::validId($e[12] ?? '') || !self::validId($parent, 16)
+            || ($parent !== '' && $trace === '') || strlen($e[17] ?? '') > 256
             || ($sampled !== 0 && ($sampled !== 1 || $trace === ''))) {
             throw new UnexpectedValueException('Expected an SDK HTTP event');
         }
@@ -85,7 +89,8 @@ final class HttpObservation
         [$method, $route] = $local->operation(...$operation);
         $local->pairs('path', self::pairs('path', $path));
         $local->pairs('query', self::pairs('query', $query));
-        $global->pairs('header', self::pairs('header', $header));
+        $agents = [];
+        $global->pairs('header', self::pairs('header', $header, $agents));
         $local->body($encoding, $body[5] ?? '', $body[7] ?? 0, (bool) $cut);
         $local->response($status, $size);
 
@@ -95,10 +100,18 @@ final class HttpObservation
             . Pb::str(8, $trace) . Pb::uint(10, $sampled)
             . $this->identity(11, '#request', $e[12] ?? '') . $this->identity(12, '#principal', $e[11] ?? '')
             . $this->identity(13, '#client_address', $e[10] ?? '') . $this->identity(14, '#actor', $e[17] ?? '');
+        $traits = [];
+        foreach ($e[21] as $pair) {
+            $kv = Wire::one($pair, [1 => 2, 2 => 2]);
+            $traits[] = [$kv[1] ?? '', $kv[2] ?? ''];
+        }
+        $duration = $e[22] ?? 0;
         return $obs . Pb::str(15, (int) $status >= 100 && (int) $status <= 599 ? $status : '')
             . Pb::bytes(16, $global->bytes()) . Pb::bytes(17, $local->bytes())
             . Pb::bytes(18, self::facts((int) $status, (int) $size))
-            . Pb::pair(20, 'method', $method) . Pb::pair(20, 'route', $route);
+            . Pb::pair(20, 'method', $method) . Pb::pair(20, 'route', $route) . Pb::str(21, $parent)
+            . Fingerprint::encode(22, $traits, $agents, $this->hash)
+            . Pb::uint(23, $duration > 0 && $duration <= self::MAX_DURATION ? $duration : 0);
     }
 
     /** @return array{string,string} The method and route. */
@@ -119,9 +132,9 @@ final class HttpObservation
         return $out;
     }
 
-    private static function validId(string $id): bool
+    private static function validId(string $id, int $length = 32): bool
     {
-        return $id === '' || (preg_match('/^[0-9a-f]{32}$/D', $id) && $id !== '00000000000000000000000000000000');
+        return $id === '' || (strlen($id) === $length && strspn($id, '0123456789abcdef') === $length && trim($id, '0') !== '');
     }
 
     private function identity(int $tag, string $domain, string $value): string
@@ -158,8 +171,11 @@ final class HttpObservation
         return $part;
     }
 
-    /** @return \Generator<string,string> Pairs in capture order, including repeated keys. */
-    private static function pairs(string $name, string $bytes): \Generator
+    /**
+     * @param list<string> $agents gets the user agents among the headers
+     * @return \Generator<string,string> Pairs in capture order, including repeated keys.
+     */
+    private static function pairs(string $name, string $bytes, array &$agents = []): \Generator
     {
         $part = self::part($name, $bytes);
         if (($part[3] ?? 0) !== 1 || ($part[6] ?? 0) !== 0 || ($part[7] ?? 0) !== 0 || ($part[5] ?? '') !== '') {
@@ -182,6 +198,9 @@ final class HttpObservation
                     || (int) $value < 0 || (string) (int) $value !== $value) {
                     throw new UnexpectedValueException('Invalid HTTP measurement');
                 }
+            }
+            if ($name === 'header' && $key === 'user-agent') {
+                $agents[] = $value;
             }
             yield $key => $value;
         }

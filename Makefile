@@ -29,6 +29,7 @@ test-sdk:
 	$(COMPOSER) dump-autoload --no-plugins --no-scripts --quiet
 	$(PHP) tests/scopes.php
 	$(PHP) tests/spans.php
+	$(PHP) tests/operations.php
 
 # Redaction through the native library. Needs FFI.
 test-native: runtime

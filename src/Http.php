@@ -78,7 +78,8 @@ final class Http
         }
 
         $status = $status ?? \http_response_code();
-        $unmatched = $route === '' && ($status === 404 || $status === 405);
+        // A miss the router reported, or a method its route does not allow. Without a router ($route null) neither is known.
+        $unmatched = $route !== null && ($status === 405 || ($status === 404 && $route === ''));
         $response = [['status', (string) ($status ?: 200)], ['size', (string) $size]];
 
         $headers = [];

@@ -203,8 +203,11 @@ set them there. Both need a build with Ember runtime 0.7.0 or later; an older ag
 
 A router can call `ember_set_route('/orders/{order}')` with a declared template, never a request path or
 bound value. Use `ember_set_route('')` only when routing failed. Ember keeps the requested path as a field
-and marks explicit routing misses with response 404 or 405 as unmatched. Without router context the operation
-still names the PHP script. With `ember.so`, use an extension build that also exposes `ember_set_route`.
+and marks explicit routing misses with response 404 or 405 as unmatched. A 405 on a declared route is unmatched
+too and keeps the route; a 404 there is ordinary use. Without router context the operation still names the PHP script. With `ember.so`, use an extension build that also exposes `ember_set_route`.
+
+Requests follow Ember's operation standard 1.0 with full capture: an operation is the method and the declared route,
+or the script without one.
 
 In a sequential worker without the extension, use a fresh client per unit. Call `startScope()` instead of
 `start()`, then `finish()` for a job or `finishHttp($server, $body, $status, $responseBytes)` for an HTTP

@@ -22,6 +22,7 @@ function protojson(string $bytes): array
     }, $event[9]);
     return ['id' => $event[1][0], 'ts' => (string) $event[2][0], 'source' => $event[6][0], 'operationText' => $event[7][0] ?? '',
         'operation' => $keyed($event[19]), 'unmatched' => ($event[8][0] ?? 0) === 1, 'parts' => $parts,
+        'fingerprint' => $keyed($event[21] ?? []),
         'clientAddress' => $event[10][0] ?? '', 'request' => $event[12][0]];
 }
 

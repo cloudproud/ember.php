@@ -30,6 +30,7 @@ test-sdk:
 	$(PHP) tests/scopes.php
 	$(PHP) tests/spans.php
 	$(PHP) tests/operations.php
+	$(PHP) tests/fingerprint.php
 
 # Redaction through the native library. Needs FFI.
 test-native: runtime
@@ -44,6 +45,7 @@ test-pure: runtime $(PURE_AUTOLOAD)
 	$(PHP) tests/queue.php "$(PURE_AUTOLOAD)"
 	PURE_AUTOLOAD="$(PURE_AUTOLOAD)" $(PHP) -d zend.exception_ignore_args=1 tests/pure-platform.php "$(PROTO)"
 	$(PHP) -d zend.exception_ignore_args=1 -d memory_limit=128M tests/pure.php "$(RECEIVER)" "$(PURE_AUTOLOAD)"
+	$(PHP) -d ffi.enable=1 -d zend.exception_ignore_args=1 tests/pure-native.php "$(RUNTIME_DIR)/libember_native-linux-amd64.so" "$(PURE_AUTOLOAD)"
 
 $(CURDIR)/data/pure/vendor/autoload.php:
 	mkdir -p data/pure

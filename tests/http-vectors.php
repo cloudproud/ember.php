@@ -29,7 +29,7 @@ function event(string $bytes): array
     $event = fields($bytes);
     $out = [];
     foreach ([1 => 'id', 3 => 'trace_id', 5 => 'trace_sampled', 6 => 'source', 8 => 'unmatched',
-        10 => 'client_address', 11 => 'principal', 17 => 'actor'] as $tag => $name) {
+        10 => 'client_address', 11 => 'principal', 17 => 'actor', 20 => 'parent_span_id'] as $tag => $name) {
         if (isset($event[$tag])) {
             $out[$name] = $tag === 5 || $tag === 8 ? $event[$tag][0] === 1 : $event[$tag][0];
         }
@@ -158,6 +158,7 @@ foreach ([
     ['POST', '/a/7/', ['POST', '/a/{num}/'], 'operation.3'],
     ['GET', '/a b c', ['GET', '/a b c'], null],
     ['GET', '/{unmatched}', ['GET', '/{unmatched}'], null],
+    ['GET', "/\0.env\n", ['GET', "/\u{fffd}.env\u{fffd}"], null],
     ['POST', '/' . str_repeat('é/', 200), ['POST', '/' . str_repeat('é/', 125) . '…'], null],
     [str_repeat('M', 300), '/admin', [str_repeat('M', 32) . '…', '/admin'], null],
 ] as [$method, $route, $want, $field]) {

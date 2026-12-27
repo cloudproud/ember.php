@@ -1,0 +1,121 @@
+<?php
+// The worker observes what the client's software shows, durations and paths exactly as the native library (Rust) does.
+declare(strict_types=1);
+
+use Ember\Config;
+use Ember\Http;
+use Ember\NativeSender;
+use Ember\Otlp;
+use Ember\Protobuf as Pb;
+use Ember\Pure\Queue;
+use Ember\Pure\Worker;
+
+require __DIR__ . '/support.php';
+if (isset($argv[2])) {
+    require $argv[2];
+}
+if (!extension_loaded('ffi')) {
+    echo "Skipped the comparison with the native library: it needs ffi\n";
+    exit;
+}
+
+$ja4 = 't13d1516h2_8daaf6152771_02713d6af862';
+$trace = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+$many = [];
+for ($i = 0; $i < 32; ++$i) {
+    $many["k$i"] = "v$i";
+}
+// Every submission holds the name of its case, by which what arrives is found again.
+$http = static fn(string $name, array $server, array $pairs = [], int $duration = 0, ?string $route = null, int $status = 200): string
+    => Http::submission($server + ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/a', 'REMOTE_ADDR' => '10.0.0.1',
+        'SCRIPT_NAME' => '/index.php', 'HTTP_X_REQUEST_ID' => "[$name]", 'REQUEST_TIME_FLOAT' => 1735689600.5],
+        new Config(trustedProxies: '10.0.0.0/8', ja4Header: 'Client-JA4'), str_repeat('ab', 16), '', null, 2, $route, '', $status,
+        $pairs, $duration);
+// What no SDK call makes: pairs the client refuses, twice the same key and a duration of more than a day.
+$event = static fn(string $name, string $fields): string
+    => "\x01" . Pb::bytes(1, fields(substr($http($name, []), 1))[1][0] . $fields);
+$pair = static fn(string $key, string $value): string => Pb::pair(21, $key, $value);
+$span = static fn(string $name, int $kind, string ...$attributes): string => "\x01" . Pb::bytes(4, Pb::bytes(1, Pb::bytes(2, Pb::bytes(2,
+    Pb::bytes(1, str_repeat("\x01", 16)) . Pb::bytes(2, str_repeat("\x02", 8)) . Pb::str(5, "[$name]") . Pb::uint(6, $kind)
+    . Pb::fixed64(7, 1735689600000000000) . Pb::fixed64(8, 1735689600100000000) . implode('', $attributes)))));
+$attributes = static fn(array $attributes): string => Otlp::attributes(9, $attributes);
+
+$cases = [
+    'the header names the agent' => [$http, ['HTTP_USER_AGENT' => 'curl/8.9.1']],
+    'the service names it' => [$http, ['HTTP_USER_AGENT' => 'curl/8.9.1', 'HTTP_CLIENT_JA4' => $ja4],
+        ['http.user_agent' => 'app/1', 'app.version' => '2', '7' => 'é'], 1500],
+    'caller and duration' => [$http, ['HTTP_TRACEPARENT' => $trace], [], 86_400_000_000],
+    'as many as count' => [$http, ['HTTP_USER_AGENT' => 'curl/8.9.1'], $many],
+    'a scan' => [$http, ['REQUEST_URI' => '/%00/.env%0a/42%C2%85'], [], 5, '', 404],
+    'malformed pairs' => [$event, $pair('App', 'x') . $pair('caller', 'x') . $pair('empty', '') . $pair('', 'x') . $pair("a\n", 'x')
+        . $pair(str_repeat('k', 65), 'x') . $pair('long', str_repeat('x', 1025)) . $pair('redacted', '[redacted]')
+        . $pair('b', str_repeat('x', 1024)) . $pair(str_repeat('k', 64), 'x') . Pb::uint(22, 86_400_000_001)],
+    'keys twice' => [$event, $pair('a', '1') . $pair('a', '1') . $pair('b', '1') . $pair('b', '2') . $pair('b', '1')
+        . $pair('http.user_agent', '1') . $pair('http.user_agent', '2')],
+    'a server span' => [$span, 2, $attributes(['user_agent.original' => 'curl/8.9.1', 'ember.fingerprint.tls.ja4' => $ja4,
+        'ember.fingerprint.n' => 7, 'ember.fingerprint.App' => 'x', 'ember.fingerprint.' => 'x'])],
+    'its own agent first' => [$span, 2, $attributes(['user_agent.original' => 'curl/8.9.1',
+        'ember.fingerprint.http.user_agent' => 'app/1'])],
+    'span attributes twice' => [$span, 2, $attributes(['user_agent.original' => 'a', 'ember.fingerprint.a' => '1',
+        'ember.fingerprint.b' => '1']), $attributes(['user_agent.original' => 'a', 'ember.fingerprint.a' => '1',
+        'ember.fingerprint.b' => '2'])],
+    'more attributes than are kept' => [$span, 2, $attributes(array_combine(array_map(static fn(int $i): string => "x.$i", range(1, 130)),
+        range(1, 130))), $attributes(['ember.fingerprint.a' => '1'])],
+    'a client span' => [$span, 3, $attributes(['user_agent.original' => 'curl/8.9.1', 'ember.fingerprint.a' => '1'])],
+];
+foreach ($cases as $name => $case) {
+    $cases[$name] = array_shift($case)($name, ...$case);
+}
+$edge = new Edge();
+$queue = sys_get_temp_dir() . '/ember-parity-' . bin2hex(random_bytes(8));
+mkdir($queue, 0700);
+$found = [];
+/** What arrived at the edge for each case: the observation and the evidence. */
+$arrived = static function (string $by) use ($edge, $cases): array {
+    $evidence = $edge->evidence(count($cases));
+    check(count($evidence) === count($cases), "$by sent " . count($evidence) . ' items');
+    $out = [];
+    foreach ($evidence as $i => $sealed) {
+        preg_match('/\[([a-z ]+)]/', $sealed, $name);
+        $sealed = fields($sealed);
+        if (isset($sealed[21])) {
+            $sealed[21] = pairs($sealed[21]); // an empty key may be encoded or left out
+        }
+        $out[$name[1]] = ['observed' => fields($edge->observed[$i]), 'sealed' => $sealed];
+    }
+    return $out;
+};
+try {
+    foreach (['', 'fingerprint, span.ember.fingerprint.*', 'fingerprint.*, !fingerprint.app.*, header.user-agent'] as $rules) {
+        $native = new NativeSender(new Config(keyFile: $edge->keyFile, node: 'shop', nativeLibrary: $argv[1], redact: $rules));
+        $worker = new Worker($queue, $edge->keyFile, 'shop', redact: $rules);
+        $worker->prepare();
+        foreach ($cases as $name => $submission) {
+            check($native->push($submission), "$name: the native library refused it");
+        }
+        $wanted = $arrived('The native library');
+        foreach ($cases as $name => $submission) {
+            check(Queue::push($queue, $submission, str_repeat('ab', 16)), "$name: queue");
+        }
+        check($worker->runOnce()['reason'] === 'ok', 'The worker did not deliver');
+        foreach ($arrived('The worker') as $name => $got) {
+            // The queue stamps spans with their request, which the native library learns from signals.
+            unset($got['observed'][19]);
+            foreach ($got as $what => $fields) {
+                foreach ($wanted[$name][$what] + $fields as $tag => $_) {
+                    check(($fields[$tag] ?? null) === ($wanted[$name][$what][$tag] ?? null), "$name under '$rules': $what field $tag");
+                }
+            }
+            $found[$rules][$name] = array_column(pairs($got['observed'][22] ?? $got['observed'][29] ?? []), 0);
+        }
+    }
+} finally {
+    array_map('unlink', glob("$queue/*"));
+    rmdir($queue);
+}
+[$all, $none, $some] = array_values($found);
+check($all['the service names it'] === ['7', 'app.version', 'http.user_agent', 'tls.ja4'] && $all['a server span'] === ['http.user_agent',
+    'tls.ja4'] && $all['a client span'] === [], 'The pairs that count');
+check($none['the service names it'] === [] && $none['a server span'] === ['http.user_agent']
+    && $some['the service names it'] === ['app.version'], 'Rules leave pairs out');
+echo 'Verified ', count($cases), " observations against the native library, also with redaction, on PHP ", PHP_VERSION, "\n";

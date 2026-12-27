@@ -264,7 +264,11 @@ final class Redaction
         if (!$secrets && !$this->rules && !$this->identity) {
             return $event;
         }
-        $edits = [9 => fn(string $part): string => $this->part($part, $secrets)];
+        $around = $this->judge('fingerprint', '');
+        $edits = [
+            9 => fn(string $part): string => $this->part($part, $secrets),
+            21 => fn(string $pair): string => $this->pair('fingerprint', $pair, $around, $secrets),
+        ];
         if (!$secrets && $this->identity) {
             foreach ([10 => 'address', 11 => 'user', 17 => 'actor'] as $tag => $domain) {
                 $edits[$tag] = fn(string $value): string => $this->hmac($domain, $value);

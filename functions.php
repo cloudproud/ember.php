@@ -44,3 +44,14 @@ if (!\function_exists('ember_set_actor')) {
         }
     }
 }
+
+if (!\function_exists('ember_set_fingerprint')) {
+    /** Adds a pair to what this request's client software shows of itself; the last value of a key wins. */
+    function ember_set_fingerprint(string $key, string $value): void
+    {
+        $client = \Ember\Client::current();
+        if ($client !== null) {
+            $client->setFingerprint($key, $value);
+        }
+    }
+}

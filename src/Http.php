@@ -14,6 +14,12 @@ final class Http
 {
     /** Event.actor is cut to this many bytes (after UTF-8 replacement), at a UTF-8 boundary. */
     private const ACTOR_LIMIT = 256;
+    /** Pairs of Event.fingerprint, and bytes of a value. */
+    public const TRAITS = 32;
+    public const TRAIT_LIMIT = 1024;
+    /** Header names that change from one request of a client to the next, or that a proxy adds. */
+    private const UNSTABLE = '/^(?:(?:authorization|b3|baggage|cookie|forwarded|origin|range|referer|traceparent|tracestate'
+        . '|true-client-ip|via)$|cdn-|cf-|cloudfront-|content-|fastly-|fly-|if-|x-)/D';
 
     /**
      * The submission of the request's `http` event, sent again without part data when too large; null when even
@@ -22,9 +28,12 @@ final class Http
      * @param array $s $_SERVER as the server passed it
      * @param string|null $actor what the script set, over the configured actor key
      * @param int $size bytes the script output
+     * @param array<string> $fingerprint valid pairs the service set, over the adapter's
+     * @param int $duration microseconds the request took; 0 when unknown
      */
     public static function submission(array $s, Config $config, string $request, string $principal, ?string $actor,
-        int $size, ?string $route = null, ?string $body = null, ?int $status = null): ?string
+        int $size, ?string $route = null, ?string $body = null, ?int $status = null, array $fingerprint = [],
+        int $duration = 0): ?string
     {
         $limit = $config->captureLimit;
         $id = self::serverVar($s, 'HTTP_X_REQUEST_ID');
@@ -37,11 +46,15 @@ final class Http
         $query = $q === false ? '' : \substr($uri, $q + 1);
         $method = \strtr(self::serverVar($s, 'REQUEST_METHOD'), 'abcdefghijklmnopqrstuvwxyz',
             'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-        $script = self::serverVar($s, 'SCRIPT_NAME');
+        $status = $status ?? \http_response_code();
+        // A miss the router reported, or a method its route does not allow. Without a router ($route null) neither is known.
+        $unmatched = $route !== null && ($status === 405 || ($status === 404 && $route === ''));
+        $script = $unmatched ? '' : self::serverVar($s, 'SCRIPT_NAME');
         // An absolute-form target can have no path, which means "/".
         $template = $route ?: ($script !== '' ? $script : ($path !== '' ? $path : '/'));
-        [$traceId, $sampled] = self::traceParent(self::serverVar($s, 'HTTP_TRACEPARENT'));
-        $client = self::clientAddress($s, self::networks($config->trustedProxies));
+        [$traceId, $parentId, $sampled] = self::traceParent(self::serverVar($s, 'HTTP_TRACEPARENT'));
+        $nets = self::networks($config->trustedProxies);
+        $client = self::clientAddress($s, $nets);
         $actor = self::capActor($actor ?? self::actor($s, $config->actor, $client));
         $ts = (int) \floor((float) ($s['REQUEST_TIME_FLOAT'] ?? 0) * 1000);
 
@@ -77,9 +90,6 @@ final class Http
             $data = (string) \substr($data, 0, $limit);
         }
 
-        $status = $status ?? \http_response_code();
-        // A miss the router reported, or a method its route does not allow. Without a router ($route null) neither is known.
-        $unmatched = $route !== null && ($status === 405 || ($status === 404 && $route === ''));
         $response = [['status', (string) ($status ?: 200)], ['size', (string) $size]];
 
         $headers = [];
@@ -97,6 +107,11 @@ final class Http
                 $headers[] = [self::headerName($k), $s[$k]];
             }
         }
+        $fingerprint += self::fingerprint($s, $headers, $config->ja4Header, $nets);
+        $traits = '';
+        foreach (\array_slice($fingerprint, 0, self::TRAITS, true) as $k => $v) {
+            $traits .= Pb::pair(21, (string) $k, $v);
+        }
         $order = \array_keys($headers);
         \usort($order, static function ($a, $b) use ($headers) {
             return \strcmp($headers[$a][0], $headers[$b][0]) ?: $a - $b;
@@ -106,9 +121,9 @@ final class Http
             $sorted[] = $headers[$i];
         }
 
-        $event = static function (bool $withData) use ($id, $ts, $traceId, $sampled, $method, $template, $client,
+        $event = static function (bool $withData) use ($id, $ts, $traceId, $parentId, $sampled, $method, $template, $client,
             $principal, $request, $path, $query, $sorted, $encoding, $data, $limit, $bodySize, $response,
-            $actor, $unmatched): string {
+            $actor, $unmatched, $traits, $duration): string {
             $parts = self::part('path', false, 1, [['uri', $path]])
                 . self::part('query', false, 1, self::parseQuery($query))
                 . self::part('header', true, 1, $sorted)
@@ -118,7 +133,8 @@ final class Http
                 . Pb::str(6, 'http') . Pb::uint(8, (int) $unmatched)
                 . $parts . Pb::str(10, $client)
                 . Pb::str(11, $principal) . Pb::str(12, $request) . Pb::str(17, $actor)
-                . Pb::pair(19, 'method', $method) . Pb::pair(19, 'route', $template);
+                . Pb::pair(19, 'method', $method) . Pb::pair(19, 'route', $template)
+                . Pb::str(20, $parentId) . $traits . Pb::uint(22, $duration);
             return "\x01" . Pb::bytes(1, $event);
         };
         $submission = $event(true);
@@ -129,6 +145,44 @@ final class Http
             }
         }
         return $submission;
+    }
+
+    /**
+     * What the client's software shows of itself (docs/contract.md, "Client fingerprint"). The `header` part already
+     * holds its user agent.
+     *
+     * @param array<array{string,string}> $headers as $_SERVER orders them
+     * @return array<string,string>
+     */
+    private static function fingerprint(array $s, array $headers, string $ja4Header, array $nets): array
+    {
+        $out = [];
+        $ja4Header = self::headerName($ja4Header);
+        // nginx and Apache pass the headers to PHP-FPM as received, and PHP-FPM lists what it got last first. Other
+        // servers, and those that run PHP in another way, may mix the order anew for each request.
+        $reversed = \PHP_SAPI === 'fpm-fcgi' && \preg_match('~^(?:nginx/|Apache)~', self::serverVar($s, 'SERVER_SOFTWARE'));
+        if ($reversed || \PHP_SAPI === 'apache2handler' || \PHP_SAPI === 'cli-server') {
+            $names = [];
+            foreach ($headers as [$name]) {
+                if ($name !== $ja4Header && !\preg_match(self::UNSTABLE, $name)) {
+                    $names[] = $name;
+                }
+            }
+            $names = Pb::utf8(\implode(',', $reversed ? \array_reverse($names) : $names));
+            if ($names !== '' && \strlen($names) <= self::TRAIT_LIMIT) {
+                $out['http.headers'] = $names;
+            }
+        }
+        if ($ja4Header !== '' && $nets) {
+            $ja4 = self::serverVar($s, 'HTTP_' . \strtr($ja4Header, 'abcdefghijklmnopqrstuvwxyz-',
+                'ABCDEFGHIJKLMNOPQRSTUVWXYZ_'));
+            // Anybody else could claim one.
+            if (\preg_match('/^[a-z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}$/D', $ja4)
+                && ($peer = self::parseAddr(self::serverVar($s, 'REMOTE_ADDR'))) !== null && self::trusted($peer, $nets)) {
+                $out['tls.ja4'] = $ja4;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -269,23 +323,23 @@ final class Http
         return \strncmp($media, 'multipart/', 10) === 0 ? 4 : 0;
     }
 
-    /** @return array{string,bool} the trace id and sampled flag of a valid W3C traceparent */
+    /** @return array{string,string,bool} the trace id, the caller's span id and sampled flag of a valid W3C traceparent */
     private static function traceParent(string $tp): array
     {
         $f = \explode('-', \trim($tp, " \t\n\r\v\f"));
         if (\count($f) < 4 || \strlen($f[0]) !== 2 || $f[0] === 'ff' || \strlen($f[1]) !== 32
             || \strlen($f[2]) !== 16 || \strlen($f[3]) !== 2 || ($f[0] === '00' && \count($f) !== 4)) {
-            return ['', false];
+            return ['', '', false];
         }
         for ($i = 0; $i < 4; $i++) {
             if (\strspn($f[$i], '0123456789abcdef') !== \strlen($f[$i])) {
-                return ['', false];
+                return ['', '', false];
             }
         }
         if (\trim($f[1], '0') === '' || \trim($f[2], '0') === '') {
-            return ['', false];
+            return ['', '', false];
         }
-        return [$f[1], (\hexdec($f[3]) & 1) === 1];
+        return [$f[1], $f[2], (\hexdec($f[3]) & 1) === 1];
     }
 
     /** An address as Go's netip.ParseAddr reads it (an IPv6 zone dropped): 4 or 16 bytes, or null. */

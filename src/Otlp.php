@@ -33,6 +33,29 @@ final class Otlp
         string $statusMessage = '', int $flags = self::FLAGS_LOCAL, string $traceState = '', array $links = [],
         array $dropped = [0, 0, 0]): string
     {
+        if ($kind === Span::KIND_CLIENT && \is_array($attributes)) {
+            $system = $attributes['db.system.name'] ?? $attributes['db.system'] ?? null;
+            if (\in_array($system, ['postgresql', 'mysql', 'mariadb'], true)) {
+                // The agent or worker applies the operator's rules later. Never move an existing SQL value
+                // to another key, where a rule for the original key would no longer reach it.
+                foreach ($attributes as $key => $value) {
+                    if ($key === 'db.query.text' || $key === 'db.statement') {
+                        $parsed = \is_string($value) ? Sql::attributes($value, $system) : [];
+                        if (isset($parsed['db.query.template']) && !isset($attributes['db.query.template'])) {
+                            $attributes[$key] = $parsed['db.query.template'];
+                        } else {
+                            unset($attributes[$key]);
+                        }
+                        if (isset($parsed['db.operation.name']) && !isset($attributes['db.operation.name'])
+                            && !isset($attributes['db.operation'])) {
+                            $attributes['db.operation.name'] = $parsed['db.operation.name'];
+                        }
+                    } elseif (\strncmp((string) $key, 'db.query.parameter.', 19) === 0) {
+                        unset($attributes[$key]);
+                    }
+                }
+            }
+        }
         $out = Pb::bytes(1, $traceId) . Pb::bytes(2, $spanId) . Pb::str(3, $traceState)
             . ($parentSpanId === '' ? '' : Pb::bytes(4, $parentSpanId)) . Pb::str(5, $name) . Pb::uint(6, $kind)
             . Pb::fixed64(7, $start) . Pb::fixed64(8, $end) . self::attributes(9, $attributes)

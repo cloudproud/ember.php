@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.10.0
+composer require cloudproud/ember.php:0.11.0
 ```
 
 ## Pure PHP delivery
@@ -117,7 +117,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.10.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.11.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -276,19 +276,29 @@ other spans has no trace. `Ember\Mysqli` stops adding spans at 512 per request o
 the first 128 of a larger trace and compares the kinds of all of them.
 
 `new Ember\Mysqli(...)` in place of `new mysqli(...)` adds a span per query and prepared execution, with the
-verb, server and database, never SQL or parameters. For PDO and outgoing HTTP, pass the attributes yourself:
+verb, server, database and connection ID. Buffered SELECTs report rows returned and writes report rows affected
+when mysqli supplies a count. No rows or bindings enter the span. For PDO and outgoing HTTP, pass the attributes yourself:
 
 ```php
 use Ember\Span;
 
-$query = $tracer->startSpan('db.query', Span::KIND_CLIENT, [
-    'db.system.name' => 'postgresql', 'db.operation.name' => 'SELECT', 'db.namespace' => 'shop',
+$sql = 'SELECT status FROM orders WHERE id = $1';
+$query = $tracer->startSpan('db.query', Span::KIND_CLIENT, Ember\Sql::attributes($sql, 'postgresql') + [
+    'db.system.name' => 'postgresql', 'db.namespace' => 'shop',
     'server.address' => 'db.internal', 'server.port' => 5432,
 ]);
 $call = $tracer->startSpan('payment.charge', Span::KIND_CLIENT, [
     'http.request.method' => 'POST', 'url.scheme' => 'https', 'server.address' => 'pay.example.com',
 ]);
 ```
+
+`Ember\Sql::attributes` accepts `postgresql`, `mysql` and `mariadb`. Like `Ember\Mysqli`, it adds
+`db.query.template` for recognized, complete statements up to 8 KiB. An investigator can see table and column
+names, not literal values. Use `span.db.query.template` to remove the template before sealing.
+
+For existing OpenTelemetry client spans with one of those systems, the SDK replaces `db.query.text` and
+`db.statement` with templates under their original names so your agent or worker's existing rules still apply.
+It drops `db.query.parameter.*` and omits SQL it can't normalize. Don't put a query in the span name.
 
 Call `setStatus(Span::STATUS_ERROR)` on failures. Use fixed span names, never identifiers, user input or URLs: Ember shows
 the name of an internal span as readable text.

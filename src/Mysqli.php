@@ -6,7 +6,7 @@ namespace Ember;
  * mysqli that signals each connection it opens (`SIGNAL_DATABASE_CONNECTION`), so the database
  * sensor's statements join the request, and adds a CLIENT span per statement to the request's trace: use
  * `new Ember\Mysqli(...)` in place of `new mysqli(...)`. Opt-in. The extension signals mysqli connections itself.
- * Spans carry the statement's verb, server and database, never SQL or parameters. `execute_query()` and the
+ * Spans carry the statement's template, server and database, never parameter values. `execute_query()` and the
  * procedural functions run without a span.
  */
 class Mysqli extends \mysqli
@@ -58,7 +58,7 @@ class Mysqli extends \mysqli
     {
         return $this->traced((string) $query, function () use ($query, $resultmode) {
             return parent::query($query, $resultmode);
-        });
+        }, !($resultmode & \MYSQLI_ASYNC));
     }
 
     #[\ReturnTypeWillChange]
@@ -74,7 +74,7 @@ class Mysqli extends \mysqli
     {
         return $this->traced((string) $query, function () use ($query) {
             return parent::multi_query($query);
-        });
+        }, false);
     }
 
     #[\ReturnTypeWillChange]
@@ -94,7 +94,7 @@ class Mysqli extends \mysqli
         unset($statement);
         return $this->traced((string) $query, function () use ($query) {
             return parent::prepare($query);
-        });
+        }, false);
     }
 
     /**
@@ -102,21 +102,27 @@ class Mysqli extends \mysqli
      *
      * @internal
      */
-    public function traced(string $sql, callable $run)
+    public function traced($statement, callable $run, bool $count = true)
     {
         $client = $this->server ? Client::current() : null;
         if ($client === null || !$client->acceptsSpan()) {
             return $run();
         }
-        $span = $client->tracer()->startSpan('db.query', Span::KIND_CLIENT, $this->server);
-        $verbs = 'SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|CALL';
-        if (\preg_match("~^[\\s(]*($verbs)\\b~i", $sql, $m)) {
-            $span->setAttribute('db.operation.name', \strtoupper($m[1]));
-        }
+        $attributes = \is_array($statement) ? $statement : Sql::attributes($statement, 'mysql');
+        $span = $client->tracer()->startSpan('db.query', Span::KIND_CLIENT, $this->server + $attributes);
         $failed = true;
         try {
             $result = $run();
             $failed = $result === false;
+            // Never fetch or buffer rows to count them. An unbuffered result reports zero before it is read.
+            if (!$failed && $count) {
+                $verb = $attributes['db.operation.name'] ?? '';
+                if ($verb === 'SELECT' && $result instanceof \mysqli_result && $result->type === \MYSQLI_STORE_RESULT) {
+                    $span->setAttribute('db.response.returned_rows', $result->num_rows);
+                } elseif (\in_array($verb, ['INSERT', 'UPDATE', 'DELETE', 'REPLACE'], true) && $this->affected_rows >= 0) {
+                    $span->setAttribute('db.response.affected_rows', $this->affected_rows);
+                }
+            }
             return $result;
         } finally {
             if ($failed) {
@@ -158,9 +164,11 @@ class Mysqli extends \mysqli
                     $this->server['server.port'] = $port;
                     $server = (\strpos($host, ':') !== false && $host[0] !== '[' ? "[$host]" : $host) . ':' . $port;
                 }
+                $id = \mysqli_thread_id($this);
+                $this->server['db.connection.id'] = (string) $id;
                 $client = Client::current();
                 if ($client !== null) {
-                    $client->databaseConnection((int) \mysqli_thread_id($this), $server);
+                    $client->databaseConnection($id, $server);
                 }
             }
         } catch (\Throwable $e) {

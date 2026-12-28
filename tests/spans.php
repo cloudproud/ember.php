@@ -68,6 +68,30 @@ foreach (array_chunk($capture['spans'], 2) as $i => [$step, $job]) {
         && $job['attributes'] === ['ember.job' => ['invoice.send', 'invoice.remind'][$i]], 'Job root');
 }
 
+foreach ([
+    ['postgresql', '/* private */ SELECT id FROM orders WHERE note = $$private$$ AND customer = $1',
+        'SELECT id FROM orders WHERE note = ? AND customer = $1'],
+    ['mysql', "SELECT 3, 'private', 0xabcdef # private", 'SELECT ?, ?, ?'],
+    ['mysql', "SELECT 'private", null],
+    ['mysql', 'SELECT ' . str_repeat('x', 8192), null],
+    ['mysql', 'private_command', null],
+] as [$system, $sql, $expected]) {
+    $attributes = Ember\Sql::attributes($sql, $system);
+    check(($attributes['db.query.template'] ?? null) === $expected, 'SQL template');
+    check(strpos(json_encode($attributes), 'private') === false, 'Literal or untrusted selector in SQL attributes');
+}
+
+$client = new Client(new Config($agent->path));
+$client->startScope();
+$client->tracer()->startSpan('db.query', Span::KIND_CLIENT, [
+    'db.system' => 'postgresql', 'db.statement' => "SELECT id FROM orders WHERE name = 'private'",
+    'db.query.parameter.1' => 'private', 'db.response.returned_rows' => 3,
+])->end();
+$client->finish();
+$attributes = $agent->capture()['spans'][0]['attributes'];
+check($attributes === ['db.system' => 'postgresql', 'db.statement' => 'SELECT id FROM orders WHERE name = ?',
+    'db.response.returned_rows' => 3, 'db.operation.name' => 'SELECT'], 'Client SQL and bind parameters');
+
 if (!extension_loaded('mysqli')) {
     echo "Skipped mysqli spans: the extension is not loaded\n";
 } else {
@@ -111,10 +135,13 @@ if (!extension_loaded('mysqli')) {
     $root = root($capture['spans']);
     check($root['attributes'] === ['ember.job' => 'report'] && strpos(json_encode($capture), 'private') === false, 'Job');
     $server = ['db.system.name' => 'mysql', 'db.namespace' => 'shop', 'server.address' => '127.0.0.1', 'server.port' => $port];
-    foreach ([['INSERT', 0], ['SELECT', 0], ['SELECT', 2], ['DELETE', 2], ['UPDATE', 2]] as $i => [$verb, $status]) {
+    $server['db.connection.id'] = '1';
+    foreach ([['INSERT', 0, 'INSERT INTO orders VALUES(?)'], ['SELECT', 0, 'SELECT ?'], ['SELECT', 2, '(SELECT fail)'],
+        ['DELETE', 2, 'DELETE fail'], ['UPDATE', 2, 'UPDATE fail']] as $i => [$verb, $status, $template]) {
         $span = $capture['spans'][$i];
         check($span['kind'] === Span::KIND_CLIENT && $span['parent'] === $root['id'] && $span['status'] === $status
-            && $span['attributes'] === $server + ['db.operation.name' => $verb], "$verb: " . json_encode($span));
+            && $span['attributes'] === $server + ['db.operation.name' => $verb, 'db.query.template' => $template]
+                + ($verb === 'INSERT' ? ['db.response.affected_rows' => 0] : []), "$verb: " . json_encode($span));
     }
 }
 echo 'Verified SDK spans on PHP ', PHP_VERSION, "\n";

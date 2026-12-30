@@ -104,10 +104,10 @@ final class Agent
         unlink($this->path);
     }
 
-    /** One request or job up to its END signal: its `http` events, spans and database connections. */
+    /** One request or job up to its END signal: its `http` events, spans, database connections and their ids. */
     public function capture(): array
     {
-        $out = ['request' => null, 'events' => [], 'spans' => [], 'connections' => []];
+        $out = ['request' => null, 'events' => [], 'spans' => [], 'connections' => [], 'ids' => []];
         while (true) {
             $read = [$this->socket];
             $none = null;
@@ -124,6 +124,7 @@ final class Agent
                 }
                 if ($signal[1][0] === 3) {
                     $out['connections'][] = $signal[4][0];
+                    $out['ids'][] = $signal[3][0];
                 }
             } elseif (isset($submission[4])) {
                 $out['spans'] = array_merge($out['spans'], spans($submission[4][0]));

@@ -35,6 +35,8 @@ final class Client
     private static $dropped = 0;
     /** @var int */
     private static $spansDropped = 0;
+    /** @var array<int,array{\WeakReference,int}> the connection ids learned, by object id; the reference tells a reused one */
+    private static $pdo = [];
 
     /** @var Config */
     private $config;
@@ -443,12 +445,13 @@ final class Client
      * MariaDB's `CONNECTION_ID()`, PostgreSQL's `pg_get_pid`) on $server, the server it reached: `HOST:PORT`
      * (an IPv6 address in brackets) or `unix:PATH` (PostgreSQL: the socket file, `DIR/.s.PGSQL.PORT`), sent in its
      * canonical form (docs/contract.md, "Server addresses"); anything else is not signaled. The database sensor's
-     * statements on that connection then join the request ({@see Mysqli} calls it). The extension signals mysqli
-     * and pgsql connections itself. Scheduled delivery cannot signal connections in time for the join.
+     * statements on that connection then join the request ({@see Mysqli} and {@see self::pdoConnection()} call it). The
+     * extension signals mysqli and pgsql connections itself. Scheduled delivery cannot signal connections in time for the
+     * join.
      */
     public function databaseConnection(int $id, string $server): void
     {
-        if (!$this->extension && !$this->pure && $this->started && !$this->finished && $id > 0) {
+        if ($this->signalsConnections() && $id > 0) {
             $this->guard(function () use ($id, $server) {
                 $server = Pure\Server::normalize($server);
                 if ($server !== null) {
@@ -456,6 +459,66 @@ final class Client
                 }
             });
         }
+    }
+
+    /**
+     * Signals that the request uses the PostgreSQL, MySQL or MariaDB connection behind $pdo on $server, as
+     * {@see self::databaseConnection()} takes it. Call it in every request or job that uses the connection, the first time
+     * right after connecting: see {@see self::pdoConnectionId()}. Other drivers are not signaled.
+     */
+    public function pdoConnection(\PDO $pdo, string $server): void
+    {
+        // Never ask the database for an id that cannot be sent.
+        if ($this->signalsConnections() && Pure\Server::normalize($server) !== null
+            && ($id = self::pdoConnectionId($pdo)) !== null) {
+            $this->databaseConnection($id, $server);
+        }
+    }
+
+    /**
+     * The number the server gave the connection behind $pdo, or null when it is unknown or the driver has none.
+     * PostgreSQL's comes from the driver. pdo_mysql does not expose the server's, so the first call for an object runs
+     * `SELECT CONNECTION_ID()`, unless $ask is false. Like any statement that changes what `lastInsertId()`,
+     * `FOUND_ROWS()` and `ROW_COUNT()` say, so ask right after connecting. It fails, without harm, while an unbuffered
+     * result is open.
+     */
+    public static function pdoConnectionId(\PDO $pdo, bool $ask = true): ?int
+    {
+        $known = self::$pdo[\spl_object_id($pdo)] ?? null;
+        if ($known !== null && $known[0]->get() === $pdo) {
+            return $known[1];
+        }
+        $id = self::guard(static function () use ($pdo, $ask) {
+            $driver = $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+            if ($driver === 'pgsql') {
+                // Pdo\Pgsql, of PHP 8.4. PHP 8.5 deprecates the older name, the only one `new PDO` has.
+                return \method_exists($pdo, 'getPid') ? $pdo->getPid() : $pdo->pgsqlGetPid();
+            }
+            if ($driver !== 'mysql' || !$ask) {
+                return null;
+            }
+            $emulate = $pdo->getAttribute(\PDO::ATTR_EMULATE_PREPARES);
+            $pdo->setAttribute(\PDO::ATTR_EMULATE_PREPARES, true); // one round trip instead of two
+            try {
+                $statement = $pdo->prepare('SELECT CONNECTION_ID()', [\PDO::ATTR_STATEMENT_CLASS => [\PDOStatement::class]]);
+                $statement->execute();
+                $id = (int) $statement->fetchColumn();
+                $statement->closeCursor();
+                return $id;
+            } finally {
+                $pdo->setAttribute(\PDO::ATTR_EMULATE_PREPARES, $emulate);
+            }
+        });
+        if (!\is_int($id) || $id <= 0) {
+            return null;
+        }
+        self::$pdo[\spl_object_id($pdo)] = [\WeakReference::create($pdo), $id];
+        return $id;
+    }
+
+    private function signalsConnections(): bool
+    {
+        return !$this->extension && !$this->pure && $this->started && !$this->finished;
     }
 
     /** The tracer of an instrumentation scope; one per name and version. */
@@ -570,7 +633,7 @@ final class Client
     }
 
     /** Runs $f with every warning and exception of its own swallowed: the service keeps serving. */
-    private function guard(callable $f)
+    private static function guard(callable $f)
     {
         \set_error_handler(static function () {
             return true;

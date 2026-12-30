@@ -35,6 +35,8 @@ $unit = static function (callable $work, ?Config $config = null) use ($agent): a
         return [];
     }
     $capture = $agent->capture();
+    // The process goes on: what it holds open is nobody's.
+    check($capture['released'] === $capture['ids'], 'Connections after the unit');
     return array_map(null, $capture['ids'], $capture['connections']);
 };
 
@@ -88,6 +90,23 @@ foreach (['EMBER_TEST_PGSQL' => ['pgsql', 'SELECT pg_backend_pid()'], 'EMBER_TES
         unset($kept);
     }
     unset($first);
+
+    // Without scopes the process ends with the request, and so do its connections, except those PHP keeps for the next.
+    // Before any request a connection belongs to none.
+    foreach ([false, true] as $persistent) {
+        $code = 'require $argv[1]; $c = new Ember\Client(new Ember\Config($argv[2]));'
+            . '$pdo = new PDO($argv[3], $argv[4], $argv[5], [PDO::ATTR_PERSISTENT => (bool) $argv[6]]); $c->pdoConnection($pdo, $argv[7]);'
+            . '$c->start(); $c->pdoConnection($pdo, $argv[7]); $c->finish(); echo $pdo->query($argv[8])->fetchColumn();';
+        $command = [PHP_BINARY, '-r', $code, dirname(__DIR__) . '/autoload.php', $agent->path,
+            "$driver:host={$url['host']};port={$url['port']};dbname=" . substr($url['path'], 1), $url['user'], $url['pass'],
+            (string) (int) $persistent, $server, $ask];
+        $process = proc_open($command, [1 => ['pipe', 'w']], $pipes);
+        $number = (int) stream_get_contents($pipes[1]);
+        check(proc_close($process) === 0, 'Request failed');
+        $capture = $agent->capture();
+        check($capture['ids'] === [$number] && $capture['released'] === ($persistent ? [$number, $number] : [$number]),
+            "$driver: connections that stay open: " . json_encode($capture));
+    }
 
     // A closed connection's object id is used again: never signal the old number.
     foreach ([1, 2, 3] as $i) {

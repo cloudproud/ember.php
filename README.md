@@ -264,7 +264,7 @@ Ember's database sensor reports every statement with the number of its connectio
 request or job uses, so that its statements join it. This works with the host agent and native delivery, not with the pure
 PHP queue.
 
-- **mysqli**: use `new Ember\Mysqli(...)` in place of `new mysqli(...)`.
+- **mysqli**: use `new Ember\Mysqli(...)` in place of `new mysqli(...)`. Each request or job that uses it is signaled.
 - **PDO** with PostgreSQL, MySQL or MariaDB: call `pdoConnection()` once in every request or job that uses the connection,
   the first time right after connecting:
 
@@ -283,10 +283,17 @@ statement in Ember and in your database's log. It never fails your request, but 
 `lastInsertId()`, `FOUND_ROWS()` and `ROW_COUNT()` answer. That is why you call it right after connecting. The number is
 kept for later calls with the same object.
 
-A long-lived worker calls it again for each job. Ember gives a statement to the last request or job that signaled its
-connection, up to 6 seconds after the statement, so statements can appear with a next job that starts within that time.
-A statement more than 15 minutes after the call may not join. Behind a
-connection pooler such as PgBouncer, the number is the pooler's and statements do not join.
+Ember gives a statement to the last request or job that signaled its connection before the statement ran. A long-lived
+worker therefore signals its connection again for each job. When a job ends, the SDK signals that its connections belong
+to no job, and does the same for persistent connections at the end of a request. A connection that a worker opens before
+its first job is signaled with a client you did not start: `(new Ember\Client())->pdoConnection($pdo, 'db.internal:5432')`.
+
+Keep the clocks of the service and the database in sync. When they differ, statements of jobs that follow each other
+directly can appear with the wrong one. A statement more than 15 minutes after the call may not join. This needs an Ember
+runtime later than v0.8.0 in the native library or host agent. With an older one, the statements of quick successive jobs
+appear with a later job.
+
+Behind a connection pooler such as PgBouncer, the number is the pooler's and statements do not join.
 
 With `ember.so` the extension signals mysqli and pgsql connections itself. It does not signal PDO, and the SDK then sends no
 signals either.

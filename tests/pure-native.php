@@ -2,6 +2,7 @@
 // The worker observes what the client's software shows, durations and paths exactly as the native library (Rust) does.
 declare(strict_types=1);
 
+use Ember\Access;
 use Ember\Config;
 use Ember\Http;
 use Ember\NativeSender;
@@ -40,7 +41,19 @@ $span = static fn(string $name, int $kind, string ...$attributes): string => "\x
     . Pb::fixed64(7, 1735689600000000000) . Pb::fixed64(8, 1735689600100000000) . implode('', $attributes)))));
 $attributes = static fn(array $attributes): string => Otlp::attributes(9, $attributes);
 
+/** A request with the statements of a person of each dialect; PHP's own encoding of them. */
+$access = new Access([]);
+$access->person(['id' => 7, 'role' => 'assistant', 'active' => true, 'practice' => '018e8a56-45dd-78e1-b18b-c3d41584c76c']);
+$access->row($access->statement('select * from letters where doctor_id=? and state in ($2, ?)', false, [7, 'draft', 'sent'], 1),
+    ['id' => 12, 'doctor_id' => 7, 'state' => 'draft', 'body' => 'Dear colleague', 'read_at' => null, 'urgent' => false, 'token' => 'x1']);
+$access->statement('update `letters` set state = :state where id = :id', true, ['state' => 'signed', 'id' => 12], 1);
+$access->statement("insert into notes (letter_id, text) values (12, 'fine'), (13, null)", false, [], 2);
+$access->statement('delete from drafts where id = $1', false, [5], 1);
+$access->claim('sign', false, 'letters');
+$access = Pb::bytes(23, $access->encode());
+
 $cases = [
+    'who did what' => [$event, $access],
     'the header names the agent' => [$http, ['HTTP_USER_AGENT' => 'curl/8.9.1']],
     'the service names it' => [$http, ['HTTP_USER_AGENT' => 'curl/8.9.1', 'HTTP_CLIENT_JA4' => $ja4],
         ['http.user_agent' => 'app/1', 'app.version' => '2', '7' => 'é'], 1500],
@@ -86,7 +99,7 @@ $arrived = static function (string $by) use ($edge, $cases): array {
     return $out;
 };
 try {
-    foreach (['', 'fingerprint, span.ember.fingerprint.*', 'fingerprint.*, !fingerprint.app.*, header.user-agent'] as $rules) {
+    foreach (['', 'fingerprint, span.ember.fingerprint.*', 'fingerprint.*, !fingerprint.app.*, header.user-agent, access.letters.state, access.who.role'] as $rules) {
         $native = new NativeSender(new Config(keyFile: $edge->keyFile, node: 'shop', nativeLibrary: $argv[1], redact: $rules));
         $worker = new Worker($queue, $edge->keyFile, 'shop', redact: $rules);
         $worker->prepare();
@@ -94,6 +107,7 @@ try {
             check($native->push($submission), "$name: the native library refused it");
         }
         $wanted = $arrived('The native library');
+        check(isset($wanted['who did what']['observed'][24]) && !isset($wanted['who did what']['sealed'][23]), 'Access of the native library');
         foreach ($cases as $name => $submission) {
             check(Queue::push($queue, $submission, str_repeat('ab', 16)), "$name: queue");
         }

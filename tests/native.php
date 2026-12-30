@@ -47,6 +47,38 @@ try {
         && strpos($event, 'limit') !== false, 'Redacted evidence');
     check(file_get_contents($log) === '', 'Valid settings were logged');
 
+    // Who did what with which records: names and forms arrive, and no value does.
+    $client = new Client(new Config('', 65536, [], true, 'shop', '', $edge->keyFile, 'shop', $argv[1], '', '', 'access.letters.kind'));
+    $client->startScope();
+    $client->setPerson(['id' => 90210417, 'role' => 'assistant-role', 'practice' => '018e8a56-45dd-78e1-b18b-c3d41584c76c']);
+    $client->statement('select * from letters where doctor_id = ?', [90210417], 1, [['id' => 80310529, 'doctor_id' => 90210417,
+        'state' => 'draft-state', 'kind' => 'referral-kind', 'body' => 'Dear colleague']], false);
+    $client->finishHttp(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/letters', 'SCRIPT_NAME' => '/index.php',
+        'REQUEST_TIME_FLOAT' => microtime(true)], '', 200, 2);
+    [$event] = $edge->evidence(1) + [null];
+    check($event !== null && !isset(fields($event)[23]), 'The evidence holds what the database answered');
+    $access = fields(fields($edge->observed[0])[24][0] ?? '');
+    $touched = fields($access[2][0] ?? '');
+    $forms = array_map(static function (string $value): int {
+        return fields($value)[1][0];
+    }, $touched[6] ?? []);
+    $cells = array_map('ord', str_split($touched[7][0] ?? '')); // places in the forms, from 1
+    $got = [];
+    foreach ($touched[4] ?? [] as $i => $column) {
+        $got[$column] = $forms[$cells[$i] - 1] ?? 0;
+    }
+    ksort($got);
+    // 4 is a word, 5 a number, 7 something: a long text, or what a rule hides.
+    check($touched[1] === [1] && $touched[2] === ['letters'] && $touched[3] === [1]
+        && $got === ['body' => 7, 'doctor_id' => 5, 'id' => 5, 'kind' => 7, 'state' => 4], 'What was read: ' . json_encode([$touched[2] ?? null, $got]));
+    check(array_map(static function (string $trait): string {
+        return fields($trait)[1][0];
+    }, $access[1]) === ['id', 'role', 'practice'], 'Who it was');
+    foreach (['90210417', Ember\Protobuf::varint(90210417), Ember\Protobuf::varint(2 * 90210417), 'assistant-role', '018e8a56-45dd-78e1-b18b-c3d41584c76c', '80310529',
+        Ember\Protobuf::varint(80310529), Ember\Protobuf::varint(2 * 80310529), 'draft-state', 'referral-kind', 'Dear colleague', 'select * from'] as $value) {
+        check(strpos($edge->received . $edge->observed[0] . $event, $value) === false, bin2hex($value) . ' left the host');
+    }
+
     $sent = Client::stats()['sent'];
     $request('query.private, !', '');
     $request('', 'relative/identity');

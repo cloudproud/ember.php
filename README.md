@@ -258,6 +258,48 @@ request. The latter takes request-local CGI variables, raw request body and resp
 finish, including on failure. Scopes cannot overlap. The [Laravel integration](https://github.com/cloudproud/ember.laravel#install)
 manages these boundaries for Laravel.
 
+## Database connections
+
+Ember's database sensor reports every statement with the number of its connection. The SDK tells Ember which connections a
+request or job uses, so that its statements join it. This works with the host agent and native delivery, not with the pure
+PHP queue.
+
+- **mysqli**: use `new Ember\Mysqli(...)` in place of `new mysqli(...)`. Each request or job that uses it is signaled.
+- **PDO** with PostgreSQL, MySQL or MariaDB: call `pdoConnection()` once in every request or job that uses the connection,
+  the first time right after connecting:
+
+  ```php
+  $pdo = new PDO('pgsql:host=db.internal;port=5432;dbname=shop', $user, $password);
+  Ember\Client::current()?->pdoConnection($pdo, 'db.internal:5432');
+  ```
+
+  Name the server as the PDO reached it: `HOST:PORT`, or `unix:PATH` with the socket file, which is
+  `DIR/.s.PGSQL.5432` for PostgreSQL. Leave out the call when you don't know which server it was, as with a list of hosts.
+- **Anything else**: pass the number and the server to `databaseConnection()`.
+
+PostgreSQL's driver knows the number. PHP does not expose MariaDB's or MySQL's, so the first call for a `PDO` object runs
+`SELECT CONNECTION_ID()` on it: one round trip per connection, and per request for a persistent one. You will see this
+statement in Ember and in your database's log. It never fails your request, but like any statement it changes what
+`lastInsertId()`, `FOUND_ROWS()` and `ROW_COUNT()` answer. That is why you call it right after connecting. The number is
+kept for later calls with the same object.
+
+Ember gives a statement to the last request or job that signaled its connection before the statement ran. A long-lived
+worker therefore signals its connection again for each job. When a job ends, the SDK signals that its connections belong
+to no job, and does the same for persistent connections at the end of a request. A connection that a worker opens before
+its first job is signaled with a client you did not start: `(new Ember\Client())->pdoConnection($pdo, 'db.internal:5432')`.
+
+Keep the clocks of the service and the database in sync. When they differ, statements of jobs that follow each other
+directly can appear with the wrong one. A statement more than 15 minutes after the call may not join. This needs an Ember
+runtime later than v0.8.0 in the native library or host agent. With an older one, the statements of quick successive jobs
+appear with a later job.
+
+Behind a connection pooler such as PgBouncer, the number is the pooler's and statements do not join.
+
+With `ember.so` the extension signals mysqli and pgsql connections itself. It does not signal PDO, and the SDK then sends no
+signals either.
+
+The [Laravel integration](https://github.com/cloudproud/ember.laravel#database-connections) does all of this for you.
+
 ## Spans
 
 ```php
@@ -345,7 +387,12 @@ make lint test
 ```
 
 PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`, the native library `ext-ffi`,
-`ext-sodium` and glibc 2.34.
+`ext-sodium` and glibc 2.34. The PDO connections need `pdo_pgsql`, `pdo_mysql` and an empty server of each, or are skipped:
+
+```sh
+export EMBER_TEST_PGSQL=pgsql://postgres:secret@localhost:5432/postgres
+export EMBER_TEST_MYSQL=mysql://root:secret@127.0.0.1:3306/test
+```
 
 `make runtime` runs automatically. It verifies the [Ember runtime](https://github.com/cloudproud/ember.runtime/releases)
 assets pinned by `runtime.version` and `runtime.sha256`. Update them with `make runtime-update VERSION=vX.Y.Z`, which

@@ -124,13 +124,21 @@ if (!extension_loaded('mysqli')) {
         $db->query('SELECT 2');
         $client->finish();
         $capture = $agent->capture();
+        $client = new Client(new Config($agent->path));
+        $client->startScope();
+        $db->query('SELECT 3');
+        $db->query('SELECT 4');
+        $client->finish();
+        $next = $agent->capture();
         $statement->close();
         $db->close();
     } finally {
         proc_terminate($database);
         proc_close($database);
     }
-    check($capture['connections'] === ["127.0.0.1:$port"], 'Connection signal');
+    foreach ([$capture, $next] as $unit) {
+        check($unit['connections'] === ["127.0.0.1:$port"] && $unit['ids'] === [1] && $unit['released'] === [1], 'Connection signal');
+    }
     check(count($capture['spans']) === 512, count($capture['spans']) . ' spans, expected the limit of 512');
     $root = root($capture['spans']);
     check($root['attributes'] === ['ember.job' => 'report'] && strpos(json_encode($capture), 'private') === false, 'Job');

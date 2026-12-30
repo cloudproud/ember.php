@@ -31,6 +31,7 @@ test-sdk: runtime
 	$(PHP) tests/spans.php
 	$(PHP) tests/operations.php
 	$(PHP) tests/fingerprint.php
+	$(PHP) tests/connections.php
 
 # Redaction through the native library. Needs FFI.
 test-native: runtime

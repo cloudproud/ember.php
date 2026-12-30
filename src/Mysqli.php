@@ -13,6 +13,10 @@ class Mysqli extends \mysqli
 {
     /** @var array<string,string|int> the span attributes of the connection, empty before it is connected */
     private $server = [];
+    /** @var array{int,string,bool}|null what signals the connection: its id, server and whether it is persistent */
+    private $connection;
+    /** @var Client|null the client that signaled it last */
+    private $client;
 
     public function __construct($hostname = null, $username = null, $password = null, $database = null, $port = null,
         $socket = null)
@@ -105,6 +109,7 @@ class Mysqli extends \mysqli
     public function traced($statement, callable $run, bool $count = true)
     {
         $client = $this->server ? Client::current() : null;
+        $this->announce($client);
         if ($client === null || !$client->acceptsSpan()) {
             return $run();
         }
@@ -132,6 +137,15 @@ class Mysqli extends \mysqli
         }
     }
 
+    /** Each request or job that uses the connection signals it once. */
+    private function announce(?Client $client): void
+    {
+        if ($client !== null && $client !== $this->client && $this->connection !== null) {
+            $this->client = $client;
+            $client->databaseConnection(...$this->connection);
+        }
+    }
+
     /**
      * Signals the connection with the server it reached as mysqlnd chooses it: the host (`mysqli.default_host`, else
      * `localhost`; a `p:` persistent prefix is not part of it) is the unix socket when it is `localhost` (the socket,
@@ -140,13 +154,15 @@ class Mysqli extends \mysqli
     private function signal($hostname, $port, $socket, $database): void
     {
         $this->server = [];
+        $this->connection = $this->client = null;
         \set_error_handler(static function () {
             return true;
         });
         try {
             if (!\mysqli_connect_errno()) {
                 $host = (string) ($hostname ?: \ini_get('mysqli.default_host'));
-                if (\strlen($host) > 2 && \strncasecmp($host, 'p:', 2) === 0) {
+                $persistent = \strlen($host) > 2 && \strncasecmp($host, 'p:', 2) === 0;
+                if ($persistent) {
                     $host = (string) \substr($host, 2);
                 }
                 $mariadb = \stripos($this->server_info, 'mariadb') !== false;
@@ -166,10 +182,8 @@ class Mysqli extends \mysqli
                 }
                 $id = \mysqli_thread_id($this);
                 $this->server['db.connection.id'] = (string) $id;
-                $client = Client::current();
-                if ($client !== null) {
-                    $client->databaseConnection($id, $server);
-                }
+                $this->connection = [$id, $server, $persistent];
+                $this->announce(Client::current());
             }
         } catch (\Throwable $e) {
         } finally {

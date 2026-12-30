@@ -300,6 +300,51 @@ signals either.
 
 The [Laravel integration](https://github.com/cloudproud/ember.laravel#database-connections) does all of this for you.
 
+## Who may do what
+
+Ember finds requests in which somebody reads or changes a record that is not theirs to touch. For that the SDK compares two
+things below your own checks: which records the database gave or changed in a request, and who asked.
+
+```php
+$pdo = new PDO('pgsql:host=db.internal;dbname=shop', $user, $password);
+Ember\Client::current()?->watch($pdo);             // once, right after connecting
+
+ember_set_person($row);                            // the signed-in user's row, as your database returned it
+ember_claim('update-order', $allowed, 'orders');   // optional: what your own check said, about which table
+```
+
+With `new Ember\Mysqli(...)` you need no `watch()`. For another database layer, call `$client->statement()` with each
+statement and its rows. Without `ember_set_person()` nothing is sent.
+
+**What the SDK reads**: the SQL text, the values you bind, how many rows a statement gave or changed, and the first 12 rows as
+your code fetches them. It never fetches a row, reads a stream or runs a query of its own. At most 64 statements and 64 KiB
+count per request.
+
+**What stays on the host**: every value. The SDK passes them to the local agent, native library or, encrypted, PHP queue. There
+they are read and thrown away; the sealed event does not have them either. Values of columns with a
+[secret name](#redact-values), long texts and amounts never leave your PHP process. A secret that you bind as a parameter has
+no column name there, and does go to the agent on this host.
+
+**What leaves the host**: names of tables and columns, how many records, the form of a value (such as a number, a word or a
+UUID), which columns match which columns of the person, and keyed hashes of record IDs, of short words such as `draft` and of
+the person's own columns.
+
+- **Leave out a column** where you set your [redaction rules](#redact-values): `access.patients.diagnosis`, or
+  `access.who.email` for a column of the person. Ember then only sees whether there is a value.
+- **Leave out tables** your framework keeps for itself, such as sessions, with `ember.framework_tables=sessions,cache` or
+  `frameworkTables:`. Names must match exactly.
+- **Switch it off** with `ember.access=0` in `php.ini` or `access: false` in `Ember\Config`.
+
+`watch()` sets `PDO::ATTR_STATEMENT_CLASS`, and answers `false` when it can't. Not observed are:
+
+- persistent PDO connections, for which PHP allows no statement class, and connections with a statement class of your own;
+- `PDO::exec()`, and with mysqli `multi_query()`, `execute_query()`, `stmt_init()` and the procedural functions;
+- rows without column names, such as `PDO::FETCH_NUM`, `FETCH_COLUMN`, `FETCH_KEY_PAIR` and `bind_result()`, rows with two
+  columns of the same name, unbuffered mysqli results, and `foreach` over a statement before PHP 8. The statement itself counts;
+- jobs and the command line, and any service with `ember.so`.
+
+This needs an Ember runtime with access support in the agent, library or worker; an older one ignores it.
+
 ## Spans
 
 ```php
@@ -387,7 +432,7 @@ make lint test
 ```
 
 PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`, the native library `ext-ffi`,
-`ext-sodium` and glibc 2.34. The PDO connections need `pdo_pgsql`, `pdo_mysql` and an empty server of each, or are skipped:
+`ext-sodium` and glibc 2.34. PDO connections and access need `pdo_pgsql`, `pdo_mysql` and an empty server of each, or are skipped:
 
 ```sh
 export EMBER_TEST_PGSQL=pgsql://postgres:secret@localhost:5432/postgres

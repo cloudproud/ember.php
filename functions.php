@@ -55,3 +55,25 @@ if (!\function_exists('ember_set_fingerprint')) {
         }
     }
 }
+
+if (!\function_exists('ember_set_person')) {
+    /** Records the service's own record of whoever is signed in; the last call wins. Its values stay on this host. */
+    function ember_set_person(array $record): void
+    {
+        $client = \Ember\Client::current();
+        if ($client !== null) {
+            $client->setPerson($record);
+        }
+    }
+}
+
+if (!\function_exists('ember_claim')) {
+    /** Records that the service asked its own code whether somebody may do $name, with a record of the table $kind. */
+    function ember_claim(string $name, bool $allowed, string $kind = ''): void
+    {
+        $client = \Ember\Client::current();
+        if ($client !== null) {
+            $client->claim($name, $allowed, $kind);
+        }
+    }
+}

@@ -37,9 +37,17 @@ final class HttpObservation
         if (count($operation) !== 2) {
             throw new UnexpectedValueException('Invalid HTTP operation');
         }
+        $out = self::without($event, 7);
+        // A target without a path (`GET http://shop.test`) is the root.
+        return $out . Pb::pair(19, 'method', $operation[0]) . Pb::pair(19, 'route', $operation[1] === '' ? '/' : $operation[1]);
+    }
+
+    /** The event without its field $field. */
+    public static function without(#[\SensitiveParameter] string $event, int $field): string
+    {
         $out = '';
         foreach (Wire::fields($event) as [$tag, $type, $value]) {
-            if ($tag !== 7) {
+            if ($tag !== $field) {
                 $out .= match ($type) {
                     0 => Pb::uint($tag, $value),
                     2 => Pb::bytes($tag, $value),
@@ -47,8 +55,7 @@ final class HttpObservation
                 };
             }
         }
-        // A target without a path (`GET http://shop.test`) is the root.
-        return $out . Pb::pair(19, 'method', $operation[0]) . Pb::pair(19, 'route', $operation[1] === '' ? '/' : $operation[1]);
+        return $out;
     }
 
     /** Encoded Event to encoded Observation. The sender handles the optional process stamp separately. */

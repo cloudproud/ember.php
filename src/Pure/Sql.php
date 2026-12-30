@@ -8,7 +8,8 @@ use Ember\Otlp;
 
 /**
  * detect::sql's mask for the statements in span attributes: which literals of a statement hold a secret, by the column
- * they are bound to and by what the statement says about them. Function by function as in Rust.
+ * they are bound to and by what the statement says about them. Function by function as in Rust. {@see Access} reads
+ * statements with the same tokens.
  *
  * @internal
  */
@@ -19,6 +20,8 @@ final class Sql extends \Ember\Sql
     public const REDACT = 1;
     public const NESTED = 2;
     public const SCRUB = 3;
+    /** The type of an operator among {@see self::tokens()}. */
+    public const OP = parent::OP;
     /** A statement inside a statement's literal is masked too, this deep. */
     private const MAX_NESTED = 4;
     private const MAX_INSERT_TUPLES = 32;
@@ -167,21 +170,61 @@ final class Sql extends \Ember\Sql
 
     // What the statement says. $t is its tokens; positions outside it match nothing.
 
-    private static function op(?array $token, string $op): bool
+    /** @return ?list<array{int,string}> null for a statement that does not end */
+    public static function tokens(#[\SensitiveParameter] string $sql, bool $mysql): ?array
+    {
+        $lexer = new self($sql, $mysql);
+        for ($tokens = []; ($token = $lexer->next()) !== null; $tokens[] = $token);
+        return $lexer->complete ? $tokens : null;
+    }
+
+    public static function op(?array $token, string $op): bool
     {
         return $token !== null && $token[0] === self::OP && $token[1] === $op;
     }
 
-    private static function is(?array $token, string ...$words): bool
+    public static function is(?array $token, string ...$words): bool
     {
         return $token !== null && $token[0] <= self::WORD && in_array(strtoupper($token[1]), $words, true);
     }
 
-    /** An identifier: a quoted one, or a bare word that is not reserved. */
+    /** An identifier as written: a quoted one, or a bare word that is not reserved. */
+    public static function identifier(?array $token): ?string
+    {
+        return $token !== null && ($token[0] === self::WORD || $token[0] === self::IDENT) ? $token[1] : null;
+    }
+
     private static function name(?array $token): ?string
     {
-        return $token !== null && ($token[0] === self::WORD || $token[0] === self::IDENT)
-            ? mb_strtolower($token[1], 'UTF-8') : null;
+        $name = self::identifier($token);
+        return $name === null ? null : mb_strtolower($name, 'UTF-8');
+    }
+
+    /** A bare word, also a reserved one. */
+    public static function word(?array $token): ?string
+    {
+        return $token !== null && $token[0] <= self::WORD ? $token[1] : null;
+    }
+
+    public static function literal(?array $token): ?string
+    {
+        return $token !== null && $token[0] === self::LITERAL ? $token[1] : null;
+    }
+
+    /** The table named from $i on, a qualified name's last part, behind the dialect's modifiers and the word $skip. */
+    public static function table(array $t, int $i, bool $mysql, string $skip = ''): ?string
+    {
+        while (self::is($t[$i] ?? null, $skip, ...self::MODIFIERS[(int) $mysql])) {
+            ++$i;
+        }
+        for ($name = self::identifier($t[$i] ?? null); $name !== null && self::op($t[++$i] ?? null, '.');) {
+            $part = self::identifier($t[++$i] ?? null);
+            if ($part === null) {
+                break;
+            }
+            $name = $part;
+        }
+        return $name;
     }
 
     private static function secret(?array $token): bool
@@ -294,7 +337,7 @@ final class Sql extends \Ember\Sql
     }
 
     /** @return ?array{list<string>,int} the columns an `INSERT` or `REPLACE` lists and where its first tuple starts */
-    private static function insertNames(array $t, bool $mysql): ?array
+    public static function insertNames(array $t, bool $mysql): ?array
     {
         if (!self::is($t[0] ?? null, 'INSERT', 'REPLACE')) {
             return null;

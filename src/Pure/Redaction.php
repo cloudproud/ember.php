@@ -216,6 +216,19 @@ final class Redaction
         return [$matched, $secret || Otlp::secret($name)];
     }
 
+    /** Whether a rule redacts what was read or changed at $path, `access.KIND.COLUMN`, or something around it. */
+    public function hides(string $path): bool
+    {
+        if (!$this->rules) {
+            return false;
+        }
+        $around = self::NONE;
+        for ($end = 0; ($end = strpos($path, '.', $end)) !== false; ++$end) {
+            $around = $this->judge(substr($path, 0, $end), '', $around);
+        }
+        return $this->redacts($this->judge($path, '', $around), false);
+    }
+
     /** @param array{int,bool} $verdict */
     public function redacts(array $verdict, bool $secrets): bool
     {

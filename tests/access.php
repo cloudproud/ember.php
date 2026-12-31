@@ -124,7 +124,7 @@ check($access->encode() === '', 'A person of whom nothing is known');
 foreach (['select * from sessions where id = ?' => false, 'SELECT * FROM "sessions" WHERE id = ?' => false,
     'update `app`.`Sessions` set x = 1' => false, 'insert into cache(k) values (1)' => false, 'delete from public.cache' => false,
     'select * from user_sessions' => true, 'select * from sessions_old' => true, 'select * from "sessions-old"' => true, 'select * from "sessions old"' => true,
-    'select * from letters join sessions on 1 = 1' => true, '/* a */ select 1' => true, '(select * from letters)' => true,
+    'select * from letters join sessions on 1 = 1' => true, 'with x as (select 1) select * from x' => true, 'without' => false, '/* a */ select 1' => true, '(select * from letters)' => true,
     'begin' => false, 'set names utf8' => false, 'show tables' => false] as $sql => $kept) {
     $access = new Access(['sessions', 'cache']);
     check(($access->statement($sql, false, [], 0) !== null) === $kept, $sql);

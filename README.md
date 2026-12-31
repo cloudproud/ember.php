@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.13.0
+composer require cloudproud/ember.php:0.14.0
 ```
 
 ## Pure PHP delivery
@@ -117,7 +117,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.13.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.14.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -304,7 +304,7 @@ The [Laravel integration](https://github.com/cloudproud/ember.laravel#database-c
 ## Who may do what
 
 Ember finds requests in which somebody reads or changes a record that is not theirs to touch. For that the SDK compares two
-things below your own checks: which records the database gave or changed in a request, and who asked.
+things below your own checks: which records your code looked for, got or changed in a request, and who asked.
 
 ```php
 $pdo = new PDO('pgsql:host=db.internal;dbname=shop', $user, $password);
@@ -315,7 +315,10 @@ ember_claim('update-order', $allowed, 'orders');   // optional: what your own ch
 ```
 
 With `new Ember\Mysqli(...)` you need no `watch()`. For another database layer, call `$client->statement()` with each
-statement and its rows. Without `ember_set_person()` nothing is sent.
+statement and its rows, also when it found nothing. Without `ember_set_person()` nothing is sent.
+
+A role, a company or a relative that is in a table of its own needs no setup. What your code looks up there by the person's `id`,
+Ember learns as something of that person, and it counts in their later requests too.
 
 **What the SDK reads**: the SQL text, the values you bind, how many rows a statement gave or changed, and the first 12 rows as
 your code fetches them. It never fetches a row, reads a stream or runs a query of its own. At most 64 statements and
@@ -326,14 +329,20 @@ they are read and thrown away; the sealed event does not have them either. Value
 [secret name](#redact-values), long texts and amounts never leave your PHP process. A secret that you bind as a parameter has
 no column name there, and does go to the agent on this host. So does a short text or amount that you write in the SQL itself.
 
-**What leaves the host**: names of tables and columns, how many records, the form of a value (such as a number, a word or a
-UUID), which columns match which columns of the person, and keyed hashes of record IDs, of single words such as `draft`, of the
-numbers -9 to 9 and of the person's own words, numbers and keys.
+**What leaves the host**: names of tables and columns, how many records, what a lookup by the person's `id` asked for that found
+nothing, the form of a value (such as a number, a word or a UUID), which columns match which columns of the person, and keyed hashes:
+
+- the same for everybody: of record IDs, of single words such as `draft` or a class name, of the numbers -9 to 9 and of the person's
+  own words, numbers and keys;
+- of every number above 0 and every key together with the person's `id`. By it Ember sees that this person meets the same thing again,
+  such as the company they work for. For another person that thing has another hash. Without the person's `id` there is none.
+
+You decide what is left out:
 
 - **Leave out a column** where you set your [redaction rules](#redact-values): `access.patients.diagnosis`, or
   `access.who.email` for a column of the person. Of a record Ember then only sees whether there is a value, of the person
-  nothing. This also holds for a column that comes back under another name, such as `diagnosis AS d`. A column of the person with such a name is
-  left out too, unless it is the `id`.
+  nothing, and of a lookup only that it asked for one. This also holds for a column that comes back under another name, such as
+  `diagnosis AS d`. A column of the person with such a name is left out too, unless it is the `id`.
 - **Leave out tables** your framework keeps for itself, such as sessions, with `ember.framework_tables=sessions,cache` or
   `frameworkTables:`. Names must match exactly.
 - **Switch it off** with `ember.access=0` in `php.ini` or `access: false` in `Ember\Config`.
@@ -350,11 +359,14 @@ numbers -9 to 9 and of the person's own words, numbers and keys.
 - jobs and the command line, and any service with `ember.so`.
 
 Of a statement that joins tables, only the records of the first count, or in `DELETE b FROM a JOIN b` those it deletes. What came back of
-another table stands beside them as `TABLE_COLUMN`, such as `customers_role`. Of queries brought together with `UNION`, `EXCEPT` or
-`INTERSECT`, Ember only sees that they read, and how many rows came back. Of a statement that begins with `WITH`, or that reads from a
-query, a function or `patients AS p (a, b)` in place of a table, it learns nothing about records.
+another table, or what a join or a query within the condition asked of it, stands beside them as `TABLE_COLUMN`, such as
+`customers_role`. Of queries brought together with `UNION`, `EXCEPT` or `INTERSECT`, Ember only sees that they read, and how many rows
+came back. Of a statement that begins with `WITH`, or that reads from a query, a function or `patients AS p (a, b)` in place of a
+table, it learns nothing about records.
 
-This needs an Ember runtime with access support in the agent, library or worker; an older one ignores it.
+This needs an Ember runtime with access support in the agent, library or worker; an older one ignores it. Roles, companies and
+relatives in tables of their own need v0.11.0. Update the worker of `Ember\Pure` after the platform: one with a runtime before v0.11.0
+refuses what this version sends.
 
 ## Spans
 

@@ -332,8 +332,8 @@ numbers -9 to 9 and of the person's own words, numbers and keys.
 
 - **Leave out a column** where you set your [redaction rules](#redact-values): `access.patients.diagnosis`, or
   `access.who.email` for a column of the person. Of a record Ember then only sees whether there is a value, of the person
-  nothing. When a statement names such a column or one with a secret name, this also holds for what it names itself, such as `diagnosis AS d`.
-  A rule cannot follow columns that a statement renames by their place, as `patients AS p (a, b)` does.
+  nothing. This also holds for a column that comes back under another name, such as `diagnosis AS d`. A column of the person with such a name is
+  left out too, unless it is the `id`.
 - **Leave out tables** your framework keeps for itself, such as sessions, with `ember.framework_tables=sessions,cache` or
   `frameworkTables:`. Names must match exactly.
 - **Switch it off** with `ember.access=0` in `php.ini` or `access: false` in `Ember\Config`.
@@ -342,12 +342,17 @@ numbers -9 to 9 and of the person's own words, numbers and keys.
 
 - persistent PDO connections, for which PHP allows no statement class, and connections with a statement class of your own;
 - `PDO::exec()`, and with mysqli `multi_query()`, `execute_query()`, `stmt_init()` and the procedural functions;
-- rows without column names, such as `PDO::FETCH_NUM`, `FETCH_COLUMN`, `FETCH_KEY_PAIR` and `bind_result()`, rows with two
-  columns of the same name, unbuffered mysqli results, and `foreach` over a statement before PHP 8. The statement itself counts;
+- rows without column names, such as `PDO::FETCH_COLUMN`, `FETCH_KEY_PAIR` and `bind_result()`, and `FETCH_NUM` with PostgreSQL, whose
+  driver would ask the server for the names;
+- rows of PDO by name in which two columns have the same name, as `FETCH_ASSOC` and `FETCH_OBJ` give them, also where `FETCH_GROUP` or a
+  property of your class can hide that. With `FETCH_NUM` and `FETCH_BOTH` they count, but not with PostgreSQL;
+- unbuffered mysqli results, and `foreach` over a statement before PHP 8. The statement itself counts;
 - jobs and the command line, and any service with `ember.so`.
 
-Of a statement that joins tables, only the records of the first count. Of queries brought together with `UNION`, `EXCEPT` or
-`INTERSECT`, Ember only sees that they read, and how many rows came back.
+Of a statement that joins tables, only the records of the first count, or in `DELETE b FROM a JOIN b` those it deletes. What came back of
+another table stands beside them as `TABLE_COLUMN`, such as `customers_role`. Of queries brought together with `UNION`, `EXCEPT` or
+`INTERSECT`, Ember only sees that they read, and how many rows came back. Of a statement that begins with `WITH`, or that reads from a
+query, a function or `patients AS p (a, b)` in place of a table, it learns nothing about records.
 
 This needs an Ember runtime with access support in the agent, library or worker; an older one ignores it.
 

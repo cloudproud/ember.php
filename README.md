@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.11.0
+composer require cloudproud/ember.php:0.13.0
 ```
 
 ## Pure PHP delivery
@@ -117,7 +117,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.11.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.13.0/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -183,7 +183,8 @@ ember.identity_key_file=/etc/ember/identity.key
 - **Identity key**: a file with 32 to 1,024 bytes of secret text, such as the output of `openssl rand -hex 32`.
   Principals, client addresses and actors then become `HMAC-SHA256(key, "user:" + value)` (`address:`, `actor:`),
   and headers with a client address are redacted. Ember never receives the key: only you can tell which user a value
-  stands for, with `printf %s user:42 | openssl dgst -sha256 -hmac "$KEY"`. A new key makes every identity new.
+  stands for, with `printf %s user:42 | openssl dgst -sha256 -hmac "$KEY"`. The hashes of [who may do what](#who-may-do-what)
+  are then made with this key too. A new key makes every identity new.
 - **Invalid settings** or an unreadable key file stop delivery, never your service. The reason is in PHP's error log.
 
 With the native library, set them in `php.ini` or `Ember\Config`, and update the library with the SDK: one older
@@ -300,6 +301,61 @@ signals either.
 
 The [Laravel integration](https://github.com/cloudproud/ember.laravel#database-connections) does all of this for you.
 
+## Who may do what
+
+Ember finds requests in which somebody reads or changes a record that is not theirs to touch. For that the SDK compares two
+things below your own checks: which records the database gave or changed in a request, and who asked.
+
+```php
+$pdo = new PDO('pgsql:host=db.internal;dbname=shop', $user, $password);
+Ember\Client::current()?->watch($pdo);             // once, right after connecting
+
+ember_set_person($row);                            // the signed-in user's row, as your database returned it
+ember_claim('update-order', $allowed, 'orders');   // optional: what your own check said, about which table
+```
+
+With `new Ember\Mysqli(...)` you need no `watch()`. For another database layer, call `$client->statement()` with each
+statement and its rows. Without `ember_set_person()` nothing is sent.
+
+**What the SDK reads**: the SQL text, the values you bind, how many rows a statement gave or changed, and the first 12 rows as
+your code fetches them. It never fetches a row, reads a stream or runs a query of its own. At most 64 statements and
+64 KiB count per request; of the statements at most 48 are reads, so that later changes still fit.
+
+**What stays on the host**: every value. The SDK passes them to the local agent, native library or, encrypted, PHP queue. There
+they are read and thrown away; the sealed event does not have them either. Values of columns with a
+[secret name](#redact-values), long texts and amounts never leave your PHP process. A secret that you bind as a parameter has
+no column name there, and does go to the agent on this host. So does a short text or amount that you write in the SQL itself.
+
+**What leaves the host**: names of tables and columns, how many records, the form of a value (such as a number, a word or a
+UUID), which columns match which columns of the person, and keyed hashes of record IDs, of single words such as `draft`, of the
+numbers -9 to 9 and of the person's own words, numbers and keys.
+
+- **Leave out a column** where you set your [redaction rules](#redact-values): `access.patients.diagnosis`, or
+  `access.who.email` for a column of the person. Of a record Ember then only sees whether there is a value, of the person
+  nothing. This also holds for a column that comes back under another name, such as `diagnosis AS d`. A column of the person with such a name is
+  left out too, unless it is the `id`.
+- **Leave out tables** your framework keeps for itself, such as sessions, with `ember.framework_tables=sessions,cache` or
+  `frameworkTables:`. Names must match exactly.
+- **Switch it off** with `ember.access=0` in `php.ini` or `access: false` in `Ember\Config`.
+
+`watch()` sets `PDO::ATTR_STATEMENT_CLASS`, and answers `false` when it can't. Not observed are:
+
+- persistent PDO connections, for which PHP allows no statement class, and connections with a statement class of your own;
+- `PDO::exec()`, and with mysqli `multi_query()`, `execute_query()`, `stmt_init()` and the procedural functions;
+- rows without column names, such as `PDO::FETCH_COLUMN`, `FETCH_KEY_PAIR` and `bind_result()`, and `FETCH_NUM` with PostgreSQL, whose
+  driver would ask the server for the names;
+- rows of PDO by name in which two columns have the same name, as `FETCH_ASSOC` and `FETCH_OBJ` give them, also where `FETCH_GROUP` or a
+  property of your class can hide that. With `FETCH_NUM` and `FETCH_BOTH` they count, but not with PostgreSQL;
+- unbuffered mysqli results, and `foreach` over a statement before PHP 8. The statement itself counts;
+- jobs and the command line, and any service with `ember.so`.
+
+Of a statement that joins tables, only the records of the first count, or in `DELETE b FROM a JOIN b` those it deletes. What came back of
+another table stands beside them as `TABLE_COLUMN`, such as `customers_role`. Of queries brought together with `UNION`, `EXCEPT` or
+`INTERSECT`, Ember only sees that they read, and how many rows came back. Of a statement that begins with `WITH`, or that reads from a
+query, a function or `patients AS p (a, b)` in place of a table, it learns nothing about records.
+
+This needs an Ember runtime with access support in the agent, library or worker; an older one ignores it.
+
 ## Spans
 
 ```php
@@ -387,7 +443,7 @@ make lint test
 ```
 
 PHP 8.2 and later also tests the pure PHP worker. The mysqli spans need `ext-mysqli`, the native library `ext-ffi`,
-`ext-sodium` and glibc 2.34. The PDO connections need `pdo_pgsql`, `pdo_mysql` and an empty server of each, or are skipped:
+`ext-sodium` and glibc 2.34. PDO connections and access need `pdo_pgsql`, `pdo_mysql` and an empty server of each, or are skipped:
 
 ```sh
 export EMBER_TEST_PGSQL=pgsql://postgres:secret@localhost:5432/postgres

@@ -8,6 +8,8 @@ namespace Ember;
  * `new Ember\Mysqli(...)` in place of `new mysqli(...)`. Opt-in. The extension signals mysqli connections itself.
  * Spans carry the statement's template, server and database, never parameter values. `execute_query()` and the
  * procedural functions run without a span.
+ *
+ * It also observes which records its statements give and change ({@see Client::setPerson()}), not those of `multi_query()`.
  */
 class Mysqli extends \mysqli
 {
@@ -17,6 +19,8 @@ class Mysqli extends \mysqli
     private $connection;
     /** @var Client|null the client that signaled it last */
     private $client;
+    /** @var string|null a statement of real_query() whose result is not taken yet */
+    private $untaken;
 
     public function __construct($hostname = null, $username = null, $password = null, $database = null, $port = null,
         $socket = null)
@@ -60,22 +64,95 @@ class Mysqli extends \mysqli
     #[\ReturnTypeWillChange]
     public function query($query, $resultmode = \MYSQLI_STORE_RESULT)
     {
-        return $this->traced((string) $query, function () use ($query, $resultmode) {
+        $this->untaken = null;
+        $result = $this->traced((string) $query, function () use ($query, $resultmode) {
             return parent::query($query, $resultmode);
         }, !($resultmode & \MYSQLI_ASYNC));
+        if ($result !== false && !($resultmode & \MYSQLI_ASYNC)) {
+            $this->observe((string) $query, $result);
+        }
+        return $result;
     }
 
     #[\ReturnTypeWillChange]
     public function real_query($query)
     {
-        return $this->traced((string) $query, function () use ($query) {
+        $this->untaken = null;
+        $ran = $this->traced((string) $query, function () use ($query) {
             return parent::real_query($query);
         });
+        if ($ran && Client::access() !== null) {
+            if ($this->field_count === 0) {
+                $this->observe((string) $query, true);
+            } else {
+                $this->untaken = (string) $query;
+            }
+        }
+        return $ran;
+    }
+
+    #[\ReturnTypeWillChange]
+    public function store_result($mode = 0)
+    {
+        return $this->taken(parent::store_result(...\func_get_args()));
+    }
+
+    #[\ReturnTypeWillChange]
+    public function use_result()
+    {
+        return $this->taken(parent::use_result());
+    }
+
+    /** The result of real_query(). */
+    private function taken($result)
+    {
+        if ($this->untaken !== null && $result !== false) {
+            $this->observe($this->untaken, $result);
+        }
+        $this->untaken = null;
+        return $result;
+    }
+
+    /** What a statement gave or changed. An unbuffered result gives no rows and no count: only the service reads it. */
+    private function observe(string $sql, $result): void
+    {
+        $access = Client::access();
+        if ($access === null) {
+            return;
+        }
+        try {
+            $rows = $result instanceof \mysqli_result;
+            $stored = $rows && $result->type === \MYSQLI_STORE_RESULT;
+            $at = $access->statement($sql, true, [], $stored ? (int) $result->num_rows
+                : ($rows ? 0 : (int) $this->affected_rows));
+            if ($at !== null && $stored) {
+                self::rows($access, $at, $result);
+            }
+        } catch (\Throwable $e) {
+        }
+    }
+
+    /**
+     * Reads the first rows of a buffered result, and puts it back at its start.
+     *
+     * @internal
+     */
+    public static function rows(Access $access, int $at, \mysqli_result $result): void
+    {
+        if ($result->num_rows > 0) {
+            // By position: two columns can have one name.
+            $names = \array_column($result->fetch_fields(), 'name');
+            for ($more = true; $more && ($row = $result->fetch_row());) {
+                $more = $access->values($at, $row, $names);
+            }
+            $result->data_seek(0);
+        }
     }
 
     #[\ReturnTypeWillChange]
     public function multi_query($query)
     {
+        $this->untaken = null;
         return $this->traced((string) $query, function () use ($query) {
             return parent::multi_query($query);
         }, false);

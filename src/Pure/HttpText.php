@@ -18,7 +18,19 @@ final class HttpText
     private const DIGITS = '0123456789';
     private const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
 
+    /** detect::extract::key_name: a placeholder, or the name without control characters, of which no database stores the zero byte. */
     public static function name(string $s): string
+    {
+        return self::placeholder($s) ?? self::printable($s);
+    }
+
+    public static function printable(string $s): string
+    {
+        return preg_replace('/\p{Cc}/u', "\u{fffd}", $s) ?? throw new UnexpectedValueException('Invalid HTTP name');
+    }
+
+    /** What stands for a name that is an identifier. */
+    public static function placeholder(string $s): ?string
     {
         $n = strlen($s);
         if ($n !== 0 && strspn($s, self::DIGITS) === $n) {
@@ -34,7 +46,7 @@ final class HttpText
             && strcspn($s, self::DIGITS) < $n && strcspn($s, self::LOWER . self::UPPER) < $n) {
             return '{token}';
         }
-        return $s;
+        return null;
     }
 
     /** Unlike the SDK's header mapping, from_utf8_lossy replaces a broken multi-byte prefix as one unit. */

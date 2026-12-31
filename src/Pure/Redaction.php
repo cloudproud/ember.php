@@ -50,6 +50,8 @@ final class Redaction
      * with what stands before them, and the last one of these, which ends the path
      */
     private array $rules = [];
+    /** One of them can be about records. */
+    private bool $ofAccess;
     private ?SensitiveParameterValue $identity;
 
     /** @param string $rules separated by commas or whitespace */
@@ -62,6 +64,7 @@ final class Redaction
         foreach ($rules as $rule) {
             $this->rules[] = self::rule($rule);
         }
+        $this->ofAccess = $this->reached('access');
         $length = strlen($identityKey);
         if ($length !== 0 && ($length < 32 || $length > 1024)) {
             throw new InvalidArgumentException('Invalid identity key file: expected a key of 32-1024 bytes');
@@ -214,6 +217,29 @@ final class Redaction
             }
         }
         return [$matched, $secret || Otlp::secret($name)];
+    }
+
+    /**
+     * Whether a rule redacts what records of $table hold in $column, `access.TABLE.COLUMN` (docs/contract.md, "Access"). As with
+     * nested fields, a rule about what is around it holds unless a later one names it.
+     */
+    public function hides(string $table, string $column): bool
+    {
+        if (!$this->ofAccess) {
+            return false;
+        }
+        $path = "access.$table.$column";
+        $around = self::NONE;
+        for ($end = 0; ($end = strpos($path, '.', $end)) !== false; ++$end) {
+            $around = $this->judge(substr($path, 0, $end), '', $around);
+        }
+        return $this->redacts($this->judge($path, '', $around), false);
+    }
+
+    /** What is hashed of a value that says who somebody is or which record it was: with an identity key only the operator can tell. */
+    public function told(#[\SensitiveParameter] string $value): string
+    {
+        return $this->identity ? hash_hmac('sha256', "access:$value", $this->identity->getValue()) : $value;
     }
 
     /** @param array{int,bool} $verdict */
@@ -469,14 +495,14 @@ final class Redaction
             => $this->attribute($bytes, $scope, $kind, $secrets, static fn(): bool => self::mysql($message, $tag))]);
     }
 
-    /** Whether the attributes of $message name MariaDB's dialect. */
+    /** Whether the attributes of $message name a system that speaks MariaDB's dialect. */
     private static function mysql(string $message, int $tag): bool
     {
         foreach (Wire::fields($message, PHP_INT_MAX) as [$field, , $bytes]) {
             if ($field === $tag) {
                 $attribute = Wire::one($bytes, [1 => 2, 2 => 2]);
                 if (in_array($attribute[1] ?? '', ['db.system.name', 'db.system'], true)
-                    && in_array(Wire::one($attribute[2] ?? '', self::VALUE)[1] ?? '', ['mysql', 'mariadb'], true)) {
+                    && in_array(Wire::one($attribute[2] ?? '', self::VALUE)[1] ?? '', ['mysql', 'mariadb', 'tidb'], true)) {
                     return true;
                 }
             }

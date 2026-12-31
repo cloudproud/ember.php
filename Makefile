@@ -32,6 +32,7 @@ test-sdk: runtime
 	$(PHP) tests/operations.php
 	$(PHP) tests/fingerprint.php
 	$(PHP) tests/connections.php
+	$(PHP) tests/access.php
 
 # Redaction through the native library. Needs FFI.
 test-native: runtime
@@ -42,6 +43,7 @@ test-pure: runtime $(PURE_AUTOLOAD)
 	$(PHP) tests/http-vectors.php "$(PROTO)" "$(PURE_AUTOLOAD)"
 	$(PHP) tests/pure-attributes.php "$(PROTO)"
 	$(PHP) -d zend.exception_ignore_args=1 tests/pure-redaction.php "$(PROTO)" "$(PURE_AUTOLOAD)"
+	$(PHP) tests/pure-access.php "$(PROTO)" "$(PURE_AUTOLOAD)"
 	$(PHP) tests/pure-scrub.php
 	$(PHP) tests/queue.php "$(PURE_AUTOLOAD)"
 	PURE_AUTOLOAD="$(PURE_AUTOLOAD)" $(PHP) -d zend.exception_ignore_args=1 tests/pure-platform.php "$(PROTO)"

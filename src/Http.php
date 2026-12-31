@@ -22,18 +22,19 @@ final class Http
         . '|true-client-ip|via)$|cdn-|cf-|cloudfront-|content-|fastly-|fly-|if-|x-)/D';
 
     /**
-     * The submission of the request's `http` event, sent again without part data when too large; null when even
-     * that does not fit.
+     * The submission of the request's `http` event, sent again without $access, then without part data, when too large;
+     * null when even that does not fit.
      *
      * @param array $s $_SERVER as the server passed it
      * @param string|null $actor what the script set, over the configured actor key
      * @param int $size bytes the script output
      * @param array<string> $fingerprint valid pairs the service set, over the adapter's
      * @param int $duration microseconds the request took; 0 when unknown
+     * @param string $access the encoded `Access`, '' for none
      */
     public static function submission(array $s, Config $config, string $request, string $principal, ?string $actor,
         int $size, ?string $route = null, ?string $body = null, ?int $status = null, array $fingerprint = [],
-        int $duration = 0): ?string
+        int $duration = 0, string $access = ''): ?string
     {
         $limit = $config->captureLimit;
         $id = self::serverVar($s, 'HTTP_X_REQUEST_ID');
@@ -121,7 +122,7 @@ final class Http
             $sorted[] = $headers[$i];
         }
 
-        $event = static function (bool $withData) use ($id, $ts, $traceId, $parentId, $sampled, $method, $template, $client,
+        $event = static function (bool $withData, string $access) use ($id, $ts, $traceId, $parentId, $sampled, $method, $template, $client,
             $principal, $request, $path, $query, $sorted, $encoding, $data, $limit, $bodySize, $response,
             $actor, $unmatched, $traits, $duration): string {
             $parts = self::part('path', false, 1, [['uri', $path]])
@@ -134,17 +135,17 @@ final class Http
                 . $parts . Pb::str(10, $client)
                 . Pb::str(11, $principal) . Pb::str(12, $request) . Pb::str(17, $actor)
                 . Pb::pair(19, 'method', $method) . Pb::pair(19, 'route', $template)
-                . Pb::str(20, $parentId) . $traits . Pb::uint(22, $duration);
+                . Pb::str(20, $parentId) . $traits . Pb::uint(22, $duration)
+                . ($access === '' ? '' : Pb::bytes(23, $access));
             return "\x01" . Pb::bytes(1, $event);
         };
-        $submission = $event(true);
-        if (\strlen($submission) > Client::MAX_SUBMISSION) {
-            $submission = $event(false);
-            if (\strlen($submission) > Client::MAX_SUBMISSION) {
-                return null;
+        foreach ($access === '' ? [[true, ''], [false, '']] : [[true, $access], [true, ''], [false, '']] as $attempt) {
+            $submission = $event(...$attempt);
+            if (\strlen($submission) <= Client::MAX_SUBMISSION) {
+                return $submission;
             }
         }
-        return $submission;
+        return null;
     }
 
     /**

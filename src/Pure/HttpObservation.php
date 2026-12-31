@@ -37,9 +37,17 @@ final class HttpObservation
         if (count($operation) !== 2) {
             throw new UnexpectedValueException('Invalid HTTP operation');
         }
+        $out = self::without($event, 7);
+        // A target without a path (`GET http://shop.test`) is the root.
+        return $out . Pb::pair(19, 'method', $operation[0]) . Pb::pair(19, 'route', $operation[1] === '' ? '/' : $operation[1]);
+    }
+
+    /** The event without its field $field. */
+    public static function without(#[\SensitiveParameter] string $event, int $field): string
+    {
         $out = '';
         foreach (Wire::fields($event) as [$tag, $type, $value]) {
-            if ($tag !== 7) {
+            if ($tag !== $field) {
                 $out .= match ($type) {
                     0 => Pb::uint($tag, $value),
                     2 => Pb::bytes($tag, $value),
@@ -47,8 +55,7 @@ final class HttpObservation
                 };
             }
         }
-        // A target without a path (`GET http://shop.test`) is the root.
-        return $out . Pb::pair(19, 'method', $operation[0]) . Pb::pair(19, 'route', $operation[1] === '' ? '/' : $operation[1]);
+        return $out;
     }
 
     /** Encoded Event to encoded Observation. The sender handles the optional process stamp separately. */
@@ -87,12 +94,13 @@ final class HttpObservation
         $local = new HttpScope($this->hash);
         $global = new HttpScope($this->hash);
         [$method, $route] = $local->operation(...$operation);
+        $local->response($status, $size);
         $local->pairs('path', self::pairs('path', $path));
         $local->pairs('query', self::pairs('query', $query));
         $agents = [];
         $global->pairs('header', self::pairs('header', $header, $agents));
         $local->body($encoding, $body[5] ?? '', $body[7] ?? 0, (bool) $cut);
-        $local->response($status, $size);
+        $local->conditionalSizes($status, $size);
 
         $obs = Pb::uint(1, 2) . Pb::str(2, $this->hash->id)
             . $this->identity(3, '#event_id', $e[1] ?? '') . Pb::uint(4, $e[2] ?? 0)

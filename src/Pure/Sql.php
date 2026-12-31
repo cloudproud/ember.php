@@ -8,7 +8,8 @@ use Ember\Otlp;
 
 /**
  * detect::sql's mask for the statements in span attributes: which literals of a statement hold a secret, by the column
- * they are bound to and by what the statement says about them. Function by function as in Rust.
+ * they are bound to and by what the statement says about them. Function by function as in Rust. {@see Access} reads
+ * statements with the same tokens.
  *
  * @internal
  */
@@ -19,9 +20,16 @@ final class Sql extends \Ember\Sql
     public const REDACT = 1;
     public const NESTED = 2;
     public const SCRUB = 3;
+    /** The type of an operator. */
+    public const OP = parent::OP;
     /** A statement inside a statement's literal is masked too, this deep. */
     private const MAX_NESTED = 4;
     private const MAX_INSERT_TUPLES = 32;
+    /** What ends a list of tables. */
+    private const AFTER_TABLES = ['WHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'FETCH', 'FOR', 'WINDOW', 'UNION', 'INTERSECT',
+        'EXCEPT', 'SELECT', 'SET', 'VALUES', 'RETURNING'];
+    /** What a query starts with, or a statement inside one. */
+    private const QUERIES = ['SELECT', 'WITH', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE', 'VALUES'];
 
     /**
      * $sql with the literals $judge picks replaced; the same bytes when it picks none. $judge gets the name of a
@@ -167,6 +175,31 @@ final class Sql extends \Ember\Sql
 
     // What the statement says. $t is its tokens; positions outside it match nothing.
 
+    /**
+     * The tokens {@see Access} reads. Behind the text of each stands what it is compared by: a bare word in capitals, an operator
+     * as it is, and '' for anything else.
+     *
+     * @return ?list<array{int,string,string}> null for a statement that does not end
+     */
+    public static function tokens(#[\SensitiveParameter] string $sql, bool $mysql): ?array
+    {
+        $lexer = new self($sql, $mysql);
+        $tokens = [];
+        while (($token = $lexer->next()) !== null) {
+            [$type, $text] = $token;
+            // `id=?`: PostgreSQL reads one operator there. Its own that end so are `@?` and, as a driver escapes it, `??`.
+            if ($type === self::OP && strlen($text) > 1 && str_ends_with($text, '?') && $text !== '@?' && !str_ends_with($text, '??')) {
+                $operator = substr($text, 0, -1);
+                $tokens[] = [self::OP, $operator, $operator];
+                $tokens[] = [self::OP, '?', '?'];
+                continue;
+            }
+            $token[] = $type === self::OP ? $text : ($type <= self::WORD ? strtoupper($text) : '');
+            $tokens[] = $token;
+        }
+        return $lexer->complete ? $tokens : null;
+    }
+
     private static function op(?array $token, string $op): bool
     {
         return $token !== null && $token[0] === self::OP && $token[1] === $op;
@@ -177,11 +210,124 @@ final class Sql extends \Ember\Sql
         return $token !== null && $token[0] <= self::WORD && in_array(strtoupper($token[1]), $words, true);
     }
 
-    /** An identifier: a quoted one, or a bare word that is not reserved. */
+    /** An identifier as written: a quoted one, or a bare word that is not reserved. */
+    public static function identifier(?array $token): ?string
+    {
+        return $token !== null && ($token[0] === self::WORD || $token[0] === self::IDENT) ? $token[1] : null;
+    }
+
     private static function name(?array $token): ?string
     {
-        return $token !== null && ($token[0] === self::WORD || $token[0] === self::IDENT)
-            ? mb_strtolower($token[1], 'UTF-8') : null;
+        $name = self::identifier($token);
+        return $name === null ? null : mb_strtolower($name, 'UTF-8');
+    }
+
+    /** A bare word, also a reserved one. */
+    public static function word(?array $token): ?string
+    {
+        return $token !== null && $token[0] <= self::WORD ? $token[1] : null;
+    }
+
+    public static function literal(?array $token): ?string
+    {
+        return $token !== null && $token[0] === self::LITERAL ? $token[1] : null;
+    }
+
+    /**
+     * The table named from $i on, a qualified name's last part, behind the dialect's modifiers and the word $skip.
+     *
+     * @param list<array{int,string,string}> $t {@see self::tokens()}
+     * @return ?array{string,int} and behind the last token that was looked at
+     */
+    public static function table(array $t, int $i, bool $mysql, string $skip = ''): ?array
+    {
+        // `ONLY (users)`, and SQL Server's `[users]`
+        for ($modified = false; isset($t[$i]); ++$i) {
+            $is = $t[$i][2];
+            if (in_array($is, self::MODIFIERS[(int) $mysql], true)) {
+                $modified = true;
+            } elseif ($modified && $is === '(') {
+                $modified = false;
+            } elseif ($is !== '[' && ($skip === '' || $is !== $skip)) {
+                break;
+            }
+        }
+        $part = self::identifier($t[$i] ?? null);
+        if ($part === null) {
+            return null;
+        }
+        $next = static function () use ($t, &$i): ?array {
+            do {
+                $token = $t[++$i] ?? null;
+            } while ($token !== null && ($token[2] === '[' || $token[2] === ']'));
+            return $token;
+        };
+        do {
+            $name = $part;
+            // Behind a dot a reserved word is a name too.
+            $part = ($next()[2] ?? '') === '.' ? $next() : null;
+            $part = self::identifier($part) ?? self::word($part);
+        } while ($part !== null);
+        return [$name, min($i + 1, count($t))];
+    }
+
+    /**
+     * Every table a statement names, those of the queries inside it too, in its order and as often as it does.
+     *
+     * @param list<array{int,string,string}> $t {@see self::tokens()}
+     * @return list<string>
+     */
+    public static function tables(array $t, bool $mysql): array
+    {
+        // What stands between two parentheses, or outside all: whether it is the words of a call (`EXTRACT(year FROM day)` reads
+        // no table); a list of tables, which commas and parentheses go on with (`FROM a, (b JOIN c), d`); of a `DELETE` or a
+        // `MERGE`, whose `USING` names tables and not columns; and after a `JOIN`, whose `USING` names columns.
+        $call = $list = $others = $joined = false;
+        $levels = $out = [];
+        foreach ($t as $k => [$type, , $is]) {
+            $before = $t[$k - 1][2] ?? null;
+            $named = false;
+            if ($is === '(') {
+                $query = in_array($t[$k + 1][2] ?? '', self::QUERIES, true);
+                $using = $others && !$joined && $before === 'USING';
+                $list = $list || $using;
+                $levels[] = [$call, $list, $others, $joined];
+                $named = $list && !$query && ($using || in_array($before, [',', '(', 'FROM', 'JOIN', 'STRAIGHT_JOIN'], true));
+                $call = !$query && self::identifier($t[$k - 1] ?? null) !== null;
+                $list = $named;
+                $others = $joined = false;
+            } elseif ($is === ')') {
+                [$call, $list, $others, $joined] = array_pop($levels) ?? [$call, $list, $others, $joined];
+            } elseif ($is === ',') {
+                $named = $list;
+            } elseif ($type <= self::WORD && $before !== '.') {
+                $named = match ($is) {
+                    'JOIN', 'STRAIGHT_JOIN', 'INTO' => true,
+                    // `a IS DISTINCT FROM b` compares.
+                    'FROM' => !$call && $before !== 'DISTINCT',
+                    'USING' => $others && ($t[$k + 1][2] ?? '') !== '(',
+                    // `ON DUPLICATE KEY UPDATE`, `DO UPDATE`, `FOR UPDATE`, `THEN UPDATE`
+                    'UPDATE' => !in_array($before, ['KEY', 'DO', 'FOR', 'THEN', 'ON'], true),
+                    // `REPLACE a (b)`, and where it needs no `FROM` `DELETE a`
+                    'INSERT', 'REPLACE', 'DELETE' => in_array($before, [null, '(', ')'], true),
+                    default => false,
+                };
+                $others = $others || $is === 'DELETE' || $is === 'MERGE';
+                $joined = $joined || $is === 'JOIN' || $is === 'STRAIGHT_JOIN';
+                if (!$named && in_array($is, self::AFTER_TABLES, true)) {
+                    $list = false;
+                }
+            }
+            if ($named) {
+                $found = self::table($t, $k + 1, $mysql, 'LATERAL');
+                // `INSERT INTO a (b, c)`: what follows are columns.
+                $list = $list || in_array($is, ['FROM', 'JOIN', 'STRAIGHT_JOIN', 'USING'], true) || ($is === 'UPDATE' && $found !== null);
+                if ($found !== null) {
+                    $out[] = $found[0];
+                }
+            }
+        }
+        return $out;
     }
 
     private static function secret(?array $token): bool

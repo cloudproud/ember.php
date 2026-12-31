@@ -15,6 +15,7 @@ final class Producer
 {
     private Hashes $hash;
     private HttpObservation $http;
+    private Access $access;
     private Traces $traces;
     private string $node;
     private int $version;
@@ -50,6 +51,7 @@ final class Producer
         $this->hash = new Hashes($reg[3]);
         sodium_memzero($reg[3]);
         $this->http = new HttpObservation($this->hash);
+        $this->access = new Access($this->hash, $redaction);
         $this->traces = new Traces($this->hash, $redaction);
         // PHP added explicit OAEP digest selection in 8.5. Never fall back to OpenSSL's SHA-1 default.
         $this->public = PHP_VERSION_ID >= 80500 ? openssl_pkey_get_public($reg[4])
@@ -143,13 +145,18 @@ final class Producer
                         if (strlen($raw) > Client::MAX_SUBMISSION + 16) {
                             throw new UnexpectedValueException('Oversize HTTP event');
                         }
-                        $event = Wire::one($raw, [7 => 2, 13 => 2]);
+                        $event = Wire::one($raw, [7 => 2, 13 => 2, 23 => 2]);
                         $pid = self::pid($event[13] ?? null, 3);
                         if (isset($event[7])) {
                             $raw = HttpObservation::upgrade($raw, $event[7]);
                         }
+                        // What the database answered: only the observation says something of it.
+                        if (isset($event[23])) {
+                            $raw = HttpObservation::without($raw, 23);
+                        }
                         $raw = $this->redaction->event($raw);
-                        $observation = $this->http->observe($raw);
+                        $observation = $this->http->observe($raw)
+                            . (isset($event[23]) ? $this->access->observe(24, $event[23]) : '');
                         // Only after observing: an observation keeps a secret's type, length and classes.
                         $cipher = $this->encrypt($dataKey, $id, $ordinal, $this->redaction->event($raw, true));
                         $result .= Pb::bytes(11, Pb::uint(1, $ordinal++) . Pb::bytes(2, $observation) . $pid . Pb::bytes(4, $cipher));

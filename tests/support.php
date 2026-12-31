@@ -287,6 +287,8 @@ final class Edge
     public $keyFile;
     /** @var string[] the observation or redacted span of each item {@see self::evidence()} returned last */
     public $observed = [];
+    /** @var string all that {@see self::evidence()} received last, still sealed */
+    public $received = '';
     /** @var string */
     private $dir;
     /** @var resource */
@@ -322,6 +324,7 @@ final class Edge
     public function evidence(int $count, float $wait = 10): array
     {
         $out = $this->observed = [];
+        $this->received = '';
         for ($until = microtime(true) + $wait; count($out) < $count && microtime(true) < $until; usleep(20000)) {
             foreach (glob($this->dir . '/capture-*') as $file) {
                 $out = array_merge($out, $this->open(file_get_contents($file)));
@@ -334,7 +337,9 @@ final class Edge
     /** The events and spans of an encoded SealedBatch. */
     private function open(string $bytes): array
     {
-        $batch = fields(strncmp($bytes, "\x1f\x8b", 2) === 0 ? gzdecode($bytes) : $bytes); // the native library compresses
+        $bytes = strncmp($bytes, "\x1f\x8b", 2) === 0 ? gzdecode($bytes) : $bytes; // the native library compresses
+        $this->received .= $bytes;
+        $batch = fields($bytes);
         openssl_private_decrypt($batch[10][0], $block, $this->private, OPENSSL_NO_PADDING);
         // RSA-OAEP with SHA-256, which PHP before 8.5 cannot select.
         $mask = static function (string $seed, int $length): string {

@@ -67,6 +67,8 @@ final class Client
     private $actor;
     /** @var array<string> what {@see self::setFingerprint()} set, by key */
     private $fingerprint = [];
+    /** @var Access|null what the database gave and changed, for an HTTP request in progress */
+    private $access;
     /** @var array{float,int} Unix seconds and hrtime when the client started */
     private $clock;
     /** @var int|null hrtime when the counting buffer ended, and with it the response */
@@ -155,20 +157,22 @@ final class Client
     /**
      * Start one explicit unit of work in a sequential worker. Pair with finish() or finishHttp().
      * No process shutdown callbacks or output buffers. A PHP extension request cannot be subdivided.
+     *
+     * @param bool $http whether it may end with finishHttp(); a job has no `http` event, so nothing is kept for it
      */
-    public function startScope(): void
+    public function startScope(bool $http = true): void
     {
         if (!$this->extension && self::$current === null) {
-            $this->begin(true);
+            $this->begin(true, $http);
         }
     }
 
-    private function begin(bool $scoped): void
+    private function begin(bool $scoped, bool $http = false): void
     {
         if ($this->started || !$this->config->enabled) {
             return;
         }
-        $this->guard(function () use ($scoped) {
+        $this->guard(function () use ($scoped, $http) {
             if (!$this->extension) {
                 $request = \bin2hex(\random_bytes(16));
                 if ($request === '00000000000000000000000000000000') {
@@ -182,6 +186,9 @@ final class Client
             self::$current = $this;
             if (!$scoped && \PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && isset($_SERVER['REQUEST_METHOD'])) {
                 $this->script = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+            }
+            if ($this->config->access && !$this->extension && ($http || $this->script !== null)) {
+                $this->access = new Access($this->config->frameworkTables);
             }
             if ($this->extension) {
                 $this->ended = true;
@@ -260,7 +267,7 @@ final class Client
                     }
                     $submission = Http::submission($this->server, $this->config, (string) $this->request,
                         $this->principal, $this->actor, $size, $this->route, $body, $status, $this->fingerprint,
-                        $this->duration());
+                        $this->duration(), $this->access !== null ? $this->access->encode() : '');
                     $submission === null ? self::$dropped++ : $this->send($submission);
                 }
                 $this->flush();
@@ -277,6 +284,10 @@ final class Client
                 }
                 $this->socket = null;
                 $this->root = null;
+                if ($this->access !== null) {
+                    $this->access->close();
+                    $this->access = null;
+                }
                 if (self::$current === $this) {
                     self::$current = null;
                 }
@@ -450,6 +461,96 @@ final class Client
         if ($value !== '' && \strlen($value) <= Http::TRAIT_LIMIT) {
             $this->fingerprint[$key] = $value;
         }
+    }
+
+    /**
+     * Records whose request this is: the service's own record of the signed-in person, as the database returned it (`id`,
+     * `role`, `organisation_id`, …). The last call wins, null forgets. With it Ember learns who may do what with which
+     * records. The record stays on this host: only names of columns, forms and keyed hashes leave it.
+     */
+    public function setPerson(?array $record): void
+    {
+        if ($this->access !== null) {
+            $this->access->person($record);
+        }
+    }
+
+    /**
+     * Records that the service asked its own code whether somebody may do $name, such as `update-letter`.
+     *
+     * @param string $kind the table of the record it was about, '' for none
+     */
+    public function claim(string $name, bool $allowed, string $kind = ''): void
+    {
+        if ($this->access !== null) {
+            $this->access->claim($name, $allowed, $kind);
+        }
+    }
+
+    /**
+     * Leaves out the statements about $tables from now on, as {@see Config::$frameworkTables} does: for a framework that
+     * finds the request's client already started.
+     *
+     * @param string[] $tables
+     */
+    public function ignoreTables(array $tables): void
+    {
+        if ($this->access !== null) {
+            $this->access->ignore($tables);
+        }
+    }
+
+    /**
+     * Records a statement of a database layer that {@see self::watch()} and {@see Mysqli} do not reach.
+     *
+     * @param array $bound the values sent beside $sql, by position from 0 or by name
+     * @param int $count rows it returned, changed or deleted
+     * @param array<array<string,mixed>|object> $rows those it returned; the first 12 count
+     * @param bool $mysql whether $sql is in MariaDB's and MySQL's dialect
+     * @param int $columns how many the statement has, 0 when unknown: with fewer names in a row two are the same, and its rows
+     *     are left out
+     */
+    public function statement(string $sql, array $bound, int $count, array $rows, bool $mysql, int $columns = 0): void
+    {
+        if ($this->access !== null && ($at = $this->access->statement($sql, $mysql, $bound, $count)) !== null) {
+            foreach ($rows as $row) {
+                if (!$this->access->row($at, $row, $columns)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * From now on observes the statements of $pdo in every request: which records the database gives and changes. It sets
+     * `PDO::ATTR_STATEMENT_CLASS`, so call it once, right after connecting. A statement prepared before is not observed.
+     *
+     * @return bool false when it cannot: PHP allows no statement class on a persistent connection, one that the service set
+     *     itself stays, and the extension takes no part in this
+     */
+    public function watch(\PDO $pdo): bool
+    {
+        if ($this->extension || !$this->config->enabled || !$this->config->access) {
+            return false;
+        }
+        return self::guard(static function () use ($pdo) {
+            if ($pdo->getAttribute(\PDO::ATTR_PERSISTENT)) {
+                return false;
+            }
+            $class = $pdo->getAttribute(\PDO::ATTR_STATEMENT_CLASS)[0];
+            if ($class !== \PDOStatement::class) {
+                return $class === PdoStatement::class;
+            }
+            $driver = $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+            return $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS,
+                [PdoStatement::class, [$driver === 'mysql', $driver !== 'sqlite']]);
+        }) === true;
+    }
+
+    /** @internal what the request in progress collects, null when there is none or nothing is to be collected */
+    public static function access(): ?Access
+    {
+        return self::$current !== null ? self::$current->access : null;
     }
 
     /**

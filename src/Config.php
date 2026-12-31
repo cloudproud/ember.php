@@ -46,9 +46,17 @@ final class Config
      * handshake, such as `Client-JA4`; '' for none. The proxy must overwrite what a client sends under that name.
      */
     public $ja4Header;
+    /**
+     * @var bool whether to observe which records the database gave and changed, and for whom ({@see Client::setPerson()},
+     *     {@see Client::watch()}). Names, forms and keyed hashes of it leave the host, no value.
+     */
+    public $access;
+    /** @var string[] tables a framework keeps for itself, such as `sessions`: statements about them are not observed */
+    public $frameworkTables;
 
     /**
      * @param string[]|string $trustedProxies a list, or comma-separated as `ember.trusted_proxies` writes them
+     * @param string[]|string $frameworkTables likewise, as `ember.framework_tables` writes them
      */
     public function __construct(
         string $socket = '/run/ember/ember.sock',
@@ -64,7 +72,9 @@ final class Config
         string $apiUrl = '',
         string $redact = '',
         string $identityKeyFile = '',
-        string $ja4Header = ''
+        string $ja4Header = '',
+        bool $access = true,
+        $frameworkTables = []
     ) {
         $this->socket = $socket;
         $this->captureLimit = \max(0, $captureLimit);
@@ -80,13 +90,15 @@ final class Config
         $this->redact = $redact;
         $this->identityKeyFile = $identityKeyFile;
         $this->ja4Header = $ja4Header;
+        $this->access = $access;
+        $this->frameworkTables = \is_array($frameworkTables) ? $frameworkTables : \explode(',', (string) $frameworkTables);
     }
 
     /**
      * The settings of php.ini (get_cfg_var, so `.htaccess` and `ini_set()` cannot change them): `ember.enabled`,
      * `ember.socket`, `ember.capture_limit`, `ember.trusted_proxies`, `ember.actor`, `ember.key_file`, `ember.node`,
-     * `ember.native_library`, `ember.php_queue`, `ember.api_url`, `ember.redact`, `ember.identity_key_file` and
-     * `ember.ja4_header`, with the defaults above when unset.
+     * `ember.native_library`, `ember.php_queue`, `ember.api_url`, `ember.redact`, `ember.identity_key_file`,
+     * `ember.ja4_header`, `ember.access` and `ember.framework_tables`, with the defaults above when unset.
      */
     public static function fromIni(): self
     {
@@ -106,7 +118,9 @@ final class Config
             (string) \get_cfg_var('ember.api_url'),
             (string) \get_cfg_var('ember.redact'),
             (string) \get_cfg_var('ember.identity_key_file'),
-            (string) \get_cfg_var('ember.ja4_header')
+            (string) \get_cfg_var('ember.ja4_header'),
+            self::flag(\get_cfg_var('ember.access'), true),
+            (string) \get_cfg_var('ember.framework_tables')
         );
     }
 

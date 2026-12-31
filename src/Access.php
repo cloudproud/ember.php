@@ -16,10 +16,12 @@ final class Access
     public const ROWS = 12;
 
     private const STATEMENTS = 64;
+    /** Of those, the reads: what a request changes mostly comes after all it looks up. */
+    private const READS = 48;
     private const CLAIMS = 32;
     /** Encoded bytes of the whole message. */
     private const BYTES = 65536;
-    /** Bytes of a statement. */
+    /** Bytes of a statement, without its long texts. */
     private const SQL = 65536;
     /** Values bound to a statement; more than the producer looks at. */
     private const BOUND = 1024;
@@ -27,11 +29,40 @@ final class Access
     private const TEXT = 64;
     /** Stands for every value whose form alone says that it is there. */
     private const SOMETHING = "\u{2026}";
-    /** What words, numbers and keys consist of. */
-    private const PLAIN = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:-';
-    /** The statements with records, or those that start with a comment. */
-    private const RECORDS = '~^[\s(]*+(?:(?:select|insert|update|delete|replace)\b|--|\#|/\*)~i';
+    /** The values that are more than "something" (docs/contract.md, "Access"): a number, a word and a key. */
+    private const FORMS = '/^(?:0|-?[1-9][0-9]{0,17}|[a-z][0-9a-z_.:-]{0,31}|[A-Z][0-9A-Z_.:-]{0,31}|(?=(?:[^0-9]*+[0-9]){3})[0-9A-Za-z_-]{16,64})$/D';
+    /** The statements with records, the first group being a write, or those that start with a comment. */
+    private const RECORDS = '~^(?:[\s(]++|/\*.*?\*/|(?:--|\#)[^\n]*+\n)*+(?:select|(insert|update|delete|replace))\b|^[\s(]*+(?:--|\#|/\*)~is';
     private const TABLE = '/\b(?:from|into|update)\s+(?:only\s+)?([^\s,;()]+)/i';
+
+    /** A longer statement is not even searched for texts. */
+    private const SEARCHED = 1048576;
+    /**
+     * The next long text of a statement: its last two groups are the opening and the closing quote. What can hold a quote is
+     * passed over first: comments, quoted names and short texts. Each unit counted in a text is at least one byte of it, so
+     * what is replaced has more than TEXT bytes. The search stops at a quote or comment without an end, and leaves a text
+     * with `\u` as it is.
+     */
+    private const LONG = <<<'REGEX'
+        ~(?: --[^\n]*+ | (/\*(?:[^*/]++|\*(?!/)|/(?!\*)|(?1))*+\*/) | "[^"]*+" | \$[0-9]++
+            | (?:[0-9]++\.[0-9]*+|(?<![0-9A-Za-z_$"\x80-\xff])\.[0-9]++)(?:[eE][+-]?[0-9]++)?+(?!\$)
+            | [eE]'(?:[^'\\]|''|\\(?:[0-7]{1,3}|x[0-9A-Fa-f]{0,2}|[^uU])){0,64}+'(?!') | '(?:[^']|''){0,64}+'(?!')
+            | (\$(?:[A-Za-z_\x80-\xff][0-9A-Za-z_\x80-\xff]*+)?\$)(?=.{0,64}?\2).*?\2 )(*SKIP)(*FAIL)
+        | (?| ([eE]')(?:[^'\\]++|''|\\(?:[0-7]{1,3}|x[0-9A-Fa-f]{0,2}|[^uU]))*+(')
+            | (')(?:[^']++|'')*+(')
+            | (\$(?:[A-Za-z_\x80-\xff][0-9A-Za-z_\x80-\xff]*+)?\$).*?(\3) )
+        | [eE]'(?:[^'\\]++|''|\\.)*+'(*SKIP)(*FAIL)
+        | (?: [eE]?' | " | /\* | \$[A-Za-z_\x80-\xff$] | \.[0-9] )(*COMMIT)(*FAIL)
+        | [0-9A-Za-z_\x80-\xff][0-9A-Za-z_$\x80-\xff]*+(*SKIP)(*FAIL)~xs
+        REGEX;
+    /** The same for MySQL and MariaDB. The comments they execute are read as part of the statement. */
+    private const LONG_MYSQL = <<<'REGEX'
+        ~(?: /\*(?!M?!).*?\*/ | /\*M?! | \#[^\n]*+ | --(?=[ \t\n\f\r]|\z)[^\n]*+ | `[^`]*+`
+            | (?<![0-9A-Za-z_$\x80-\xff])[xXbB]'(?:[^']|'')*+'
+            | '(?:[^'\\]|''|\\.){0,64}+'(?!') | "(?:[^"\\]|""|\\.){0,64}+"(?!") )(*SKIP)(*FAIL)
+        | (?| (')(?:[^'\\]++|''|\\.)*+(') | (")(?:[^"\\]++|""|\\.)*+(") )
+        | (?: ['"`] | /\* )(*COMMIT)(*FAIL)~xs
+        REGEX;
 
     /** @var array<string,bool> whether a name is secret */
     private static $secret = [];
@@ -42,6 +73,8 @@ final class Access
     private $person;
     /** @var array<array{string,bool,array,int,array<array>}> text, dialect, bound values, count and rows */
     private $statements = [];
+    /** @var array<int,true> which of them are writes */
+    private $writes = [];
     /** @var array<string,array{string,bool,string}> */
     private $claims = [];
     /** @var bool */
@@ -93,9 +126,10 @@ final class Access
     public function statement(string $sql, bool $mysql, array $bound, int $count): ?int
     {
         $at = \count($this->statements);
-        if ($this->closed || ($this->partial && $at >= self::STATEMENTS) || !\preg_match(self::RECORDS, $sql)) {
+        if ($this->closed || ($this->partial && $at >= self::STATEMENTS) || !\preg_match(self::RECORDS, $sql, $deed)) {
             return null;
         }
+        $write = isset($deed[1]);
         if ($this->skipped && \preg_match(self::TABLE, $sql, $m)) {
             $table = \strtolower(\strtr($m[1], ['`' => '', '"' => '', '[' => '', ']' => '']));
             $dot = \strrpos($table, '.');
@@ -105,7 +139,12 @@ final class Access
                 return null;
             }
         }
-        if ($at >= self::STATEMENTS || \strlen($sql) > self::SQL) {
+        if ($at >= self::STATEMENTS || (!$write && $at - \count($this->writes) >= self::READS) || \strlen($sql) > self::SEARCHED) {
+            $this->partial = true;
+            return null;
+        }
+        $sql = self::shortened($sql, $mysql);
+        if (\strlen($sql) > self::SQL) {
             $this->partial = true;
             return null;
         }
@@ -119,6 +158,9 @@ final class Access
             $values[\is_string($name) ? \ltrim($name, ':') : $name] = self::light($value) ? $value : self::SOMETHING;
         }
         $this->statements[] = [$sql, $mysql, $values, \max(0, $count), []];
+        if ($write) {
+            $this->writes[$at] = true;
+        }
         return $at;
     }
 
@@ -174,7 +216,7 @@ final class Access
     /** The encoded `Access`, '' when nobody is signed in. Nothing can be added after it. */
     public function encode(): string
     {
-        [$person, $statements, $claims, $partial] = [$this->person, $this->statements, $this->claims, $this->partial];
+        [$person, $statements, $writes, $claims, $partial] = [$this->person, $this->statements, $this->writes, $this->claims, $this->partial];
         $this->close();
         $columns = $cells = '';
         foreach ($person ?? [] as $name => $value) {
@@ -199,16 +241,18 @@ final class Access
         if ($left < 0) {
             return '';
         }
-        foreach ($statements as $statement) {
-            $bytes = self::encoded(...$statement);
+        $fits = [];
+        foreach ($writes + $statements as $at => $_) {
+            $bytes = self::encoded(...$statements[$at]);
             if (\strlen($bytes) > $left) {
                 $partial = true;
                 continue;
             }
             $left -= \strlen($bytes);
-            $out .= $bytes;
+            $fits[$at] = $bytes;
         }
-        return $out . Pb::uint(4, (int) $partial);
+        \ksort($fits); // in the order in which they ran
+        return $out . \implode('', $fits) . Pb::uint(4, (int) $partial);
     }
 
     /** Forgets everything and takes nothing more: a statement can live longer than the request that ran it. */
@@ -216,8 +260,18 @@ final class Access
     {
         $this->closed = true;
         $this->person = null;
-        $this->statements = $this->claims = [];
+        $this->statements = $this->writes = $this->claims = [];
         $this->partial = false;
+    }
+
+    /** A statement with `…` for each long text: a producer sees no more in it. What cannot be followed for certain stays. */
+    private static function shortened(string $sql, bool $mysql): string
+    {
+        if (\strlen($sql) <= self::TEXT) {
+            return $sql;
+        }
+        return ($mysql ? \preg_replace(self::LONG_MYSQL, '$1' . self::SOMETHING . '$2', $sql)
+            : \preg_replace(self::LONG, '$3' . self::SOMETHING . '$4', $sql)) ?? $sql;
     }
 
     private static function encoded(string $sql, bool $mysql, array $bound, int $count, array $rows): string
@@ -264,11 +318,11 @@ final class Access
             return $tag . ($value ? "\x02\x08\x01" : "\x02\x08\x00");
         }
         $value = \is_int($value) || \is_string($value) ? (string) $value : self::SOMETHING;
-        $size = \strlen($value);
-        if ($size > self::TEXT || \strspn($value, self::PLAIN) !== $size) {
-            // A producer sees no more in it, and it may be anybody's text.
-            [$value, $size] = [self::SOMETHING, \strlen(self::SOMETHING)];
+        if ($value !== '' && !\preg_match(self::FORMS, $value)) {
+            // A producer sees no more in it, and it may be anybody's text, an amount or a time.
+            $value = self::SOMETHING;
         }
+        $size = \strlen($value);
         return $tag . \chr($size + 2) . "\x1a" . \chr($size) . $value;
     }
 

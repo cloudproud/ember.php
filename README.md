@@ -317,13 +317,13 @@ With `new Ember\Mysqli(...)` you need no `watch()`. For another database layer, 
 statement and its rows. Without `ember_set_person()` nothing is sent.
 
 **What the SDK reads**: the SQL text, the values you bind, how many rows a statement gave or changed, and the first 12 rows as
-your code fetches them. It never fetches a row, reads a stream or runs a query of its own. At most 64 statements and 64 KiB
-count per request.
+your code fetches them. It never fetches a row, reads a stream or runs a query of its own. At most 64 statements and
+64 KiB count per request; of the statements at most 48 are reads, so that later changes still fit.
 
 **What stays on the host**: every value. The SDK passes them to the local agent, native library or, encrypted, PHP queue. There
 they are read and thrown away; the sealed event does not have them either. Values of columns with a
 [secret name](#redact-values), long texts and amounts never leave your PHP process. A secret that you bind as a parameter has
-no column name there, and does go to the agent on this host.
+no column name there, and does go to the agent on this host. So does a short text or amount that you write in the SQL itself.
 
 **What leaves the host**: names of tables and columns, how many records, the form of a value (such as a number, a word or a
 UUID), which columns match which columns of the person, and keyed hashes of record IDs, of short words such as `draft` and of

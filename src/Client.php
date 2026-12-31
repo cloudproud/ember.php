@@ -507,12 +507,14 @@ final class Client
      * @param int $count rows it returned, changed or deleted
      * @param array<array<string,mixed>|object> $rows those it returned; the first 12 count
      * @param bool $mysql whether $sql is in MariaDB's and MySQL's dialect
+     * @param int $columns how many the statement has, 0 when unknown: with fewer names in a row two are the same, and its rows
+     *     are left out
      */
-    public function statement(string $sql, array $bound, int $count, array $rows, bool $mysql): void
+    public function statement(string $sql, array $bound, int $count, array $rows, bool $mysql, int $columns = 0): void
     {
         if ($this->access !== null && ($at = $this->access->statement($sql, $mysql, $bound, $count)) !== null) {
             foreach ($rows as $row) {
-                if (!$this->access->row($at, $row)) {
+                if (!$this->access->row($at, $row, $columns)) {
                     break;
                 }
             }

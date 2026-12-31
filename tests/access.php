@@ -134,14 +134,29 @@ $filled = static function (callable $fill): array {
     return access($bytes);
 };
 $got = $filled(static function (Access $access): void {
-    for ($i = 0; $i < 64; $i++) {
+    for ($i = 0; $i < 48; $i++) {
         $access->statement("select $i", false, [], 0);
+        $i % 3 || $access->statement("/* a */ update letters set x = $i", false, [], 1);
     }
 });
-check(count($got['statements']) === 64 && !$got['partial'], '64 statements');
+check(count($got['statements']) === 64 && !$got['partial'] && array_column(array_slice($got['statements'], 0, 4), 'text')
+    === ['select 0', '/* a */ update letters set x = 0', 'select 1', 'select 2'], '48 reads and 16 writes');
+$got = $filled(static function (Access $access): void {
+    for ($i = 0; $i < 60; $i++) {
+        check(($access->statement("select $i", false, [], 0) !== null) === $i < 48, "Read $i");
+    }
+    $access->statement('delete from letters', false, [], 1);
+});
+check(count($got['statements']) === 49 && $got['statements'][48]['text'] === 'delete from letters' && $got['partial'], 'A write after many reads');
 $got = $filled(static function (Access $access): void {
     for ($i = 0; $i < 70; $i++) {
-        $at = $access->statement("select $i", false, [], 20);
+        $access->statement("delete from letters where id = $i", false, [], 1);
+    }
+});
+check(count($got['statements']) === 64 && $got['partial'], '64 writes');
+$got = $filled(static function (Access $access): void {
+    for ($i = 0; $i < 70; $i++) {
+        $at = $access->statement($i % 2 ? "select $i" : 'update letters set x = 1 returning *', false, [], 20);
         for ($j = 0; $at !== null && $j < 20; $j++) {
             check($access->row($at, ['id' => $j]) === $j < 11, 'More rows than count');
         }
@@ -162,12 +177,67 @@ $got = $filled(static function (Access $access): void {
 });
 check(array_column($got['statements'], 'text') === ['select 1'] && $got['partial'], 'A long statement');
 $got = $filled(static function (Access $access): void {
-    for ($i = 0; $i < 64; $i++) {
+    for ($i = 0; $i < 48; $i++) {
         $at = $access->statement('select ' . str_repeat('x', 1000), false, array_fill(0, 5000, 1), 0);
-        $access->row($at, array_fill_keys(range('a', 'z'), str_repeat('v', 60)));
+        $access->row($at, array_fill_keys(range('a', 'z'), str_repeat('5', 60)));
     }
+    $access->statement('delete from letters', false, [], 1);
 });
-check(count($got['statements']) > 5 && $got['partial'], 'The cap of bytes');
+check(count($got['statements']) > 5 && $got['partial'] && end($got['statements'])['text'] === 'delete from letters', 'The cap of bytes');
+
+// What can only be something leaves as `…`: an amount, a time and a text, wherever a value stands.
+$values = ['12.50' => '…', '-3.10' => '…', '1e3' => '…', '.5' => '…', '+1' => '…', '007' => '…', '-0' => '…', '2026-12-31' => '…',
+    'Jansen' => '…', 'a b' => '…', "draft\n" => '…', str_repeat('a', 33) => '…', '12' => '12', '-7' => '-7', '0' => '0', 'draft' => 'draft', 'A-1.b' => '…', 'A-1.B:C' => 'A-1.B:C',
+    '999999999999999999' => '999999999999999999', '018e8a56-45dd-78e1-b18b-c3d41584c76c' => '018e8a56-45dd-78e1-b18b-c3d41584c76c',
+    'abcdefghijklmnop12' => 'abcdefghijklmnop12', '1234567890123456.5' => '…'];
+$row = array_combine(array_map(static function (int $i): string { return "c$i"; }, range(1, count($values))), array_map('strval', array_keys($values)));
+$want = array_combine(array_keys($row), array_values($values));
+$got = $filled(static function (Access $access) use ($row): void {
+    $access->person($row);
+    $access->row($access->statement('select 1', false, $row, 1), $row);
+});
+ksort($want);
+ksort($got['statements'][0]['bound']);
+ksort($got['statements'][0]['rows'][0]);
+ksort($got['who']);
+check($got['statements'][0]['bound'] === $want && $got['statements'][0]['rows'] === [$want]
+    && $got['who'] === array_filter($want, static function (string $value): bool { return $value !== '…'; }), 'Forms: ' . json_encode($got));
+
+// Long texts in a statement. Each: the SQL, and what is kept in MySQL's dialect and in the standard's, null for the SQL itself.
+[$long, $short] = [str_repeat('x', 65), str_repeat('x', 64)];
+$texts = [
+    ["select '$long', '$short', ''", "select '…', '$short', ''", "select '…', '$short', ''"],
+    ["select 'it''s $long''', 'b'", "select '…', 'b'", "select '…', 'b'"],
+    ["select 'a\\'$long', 'b'", "select '…', 'b'", null],
+    ["select 'a\\', 'b $long'", null, "select 'a\\', '…'"],
+    ['select "' . $long . '" from t', 'select "…" from t', null],
+    ["select `$long`, '$long'", "select `$long`, '…'", "select `$long`, '…'"],
+    ["select e'\\'$long', E'$long'", "select e'…', E'…'", "select e'…', E'…'"],
+    ["select E'\\x41$long', E'\\u0041$long', '$long'", "select E'…', E'…', '…'", "select E'…', E'\\u0041$long', '…'"],
+    ["select \$a\$ '$long' \$a\$, \$\$$short\$\$, x\$a\$, '$long'", "select \$a\$ '…' \$a\$, \$\$$short\$\$, x\$a\$, '…'",
+        "select \$a\$…\$a\$, \$\$$short\$\$, x\$a\$, '…'"],
+    ["select \$1, '$long'", "select \$1, '…'", "select \$1, '…'"],
+    ["/* it's */ select '$long' -- it's $long\n, '$long'", "/* it's */ select '…' -- it's $long\n, '…'", "/* it's */ select '…' -- it's $long\n, '…'"],
+    ["select 1 # it's\n, '$long'", "select 1 # it's\n, '…'", "select 1 # it's\n, '$long'"],
+    ["select 1--'$long'", "select 1--'…'", null],
+    ["select /* /* ' */ '$long' */ '$long'", "select /* /* ' */ '…' */ '…'", "select /* /* ' */ '$long' */ '…'"],
+    ["select /*!50000 '$long', */ '$long'", "select /*!50000 '…', */ '…'", "select /*!50000 '$long', */ '…'"],
+    ["select '$long', 'no end, \"$long\"", "select '…', 'no end, \"$long\"", "select '…', 'no end, \"$long\""],
+    ["select '$long' /* no end '$long'", "select '…' /* no end '$long'", "select '…' /* no end '$long'"],
+    ["select '" . str_repeat('\\d', 60) . "'", null, "select '…'"], // 60 characters or 120
+    ["select '" . str_repeat("''\\\\", 100000) . "'", "select '…'", "select '…'"],
+    ["insert into letters (body) values ('" . str_repeat('Dear colleague, ', 20000) . "')", "insert into letters (body) values ('…')",
+        "insert into letters (body) values ('…')"],
+];
+foreach ($texts as [$sql, $mysql, $standard]) {
+    foreach ([[true, $mysql], [false, $standard]] as [$dialect, $want]) {
+        $got = $filled(static function (Access $access) use ($sql, $dialect): void {
+            $access->statement($sql, $dialect, [], 1);
+        });
+        check($got['statements'][0]['text'] === ($want ?? $sql) && !$got['partial'], ($dialect ? 'MySQL: ' : 'Standard: ') . substr($sql, 0, 200)
+            . ' became ' . substr($got['statements'][0]['text'] ?? '', 0, 200));
+    }
+}
 
 // Every way to fetch gives what PDO alone gives.
 $databases = ['sqlite' => static function (array $options = []): PDO {
@@ -378,6 +448,25 @@ foreach ($databases as $driver => $connect) {
         $pdo->query('select 1 as one')->fetch();
     }, null, null) === null, 'Access of nobody');
 
+    // Each server reads what is kept of a statement as it read the statement, but for the long texts.
+    $mysql = $driver === 'mysql';
+    $literals = array_merge(["'$long'", "'$short'", "''", "'it''s'", "'it''s $long'", "'" . str_repeat("''", 65) . "'", "'" . str_repeat('é', 40) . "'", "/* it's */ '$long'"],
+        $mysql ? ["'\\'$long'", '"\'' . $long . '"', "'\\\\'", '"a""b"', "_utf8mb4'$long'", "'" . str_repeat('\\d', 60) . "'", "/*! '$long' */", "/*!50000 '\\\\' */"] : [],
+        $driver === 'pgsql' ? ["E'\\'$long'", "e'\\\\'", "E'\\u0041$long'", "'\\'", "\$a\$ '$long' \$\$ \$a\$", "\$\$'\$\$", "/* /* ' */ */ '$long'", "U&'$long'"] : []);
+    $sql = 'select ' . implode(', ', array_map(static function (int $i, string $literal): string {
+        return "$literal as c$i";
+    }, array_keys($literals), $literals)) . " -- it's\n";
+    $access = $request(static function () use ($pdo, $sql): void {
+        $statement = $pdo->prepare($sql, [PDO::ATTR_EMULATE_PREPARES => false]);
+        $statement->execute();
+    });
+    $kept = $access['statements'][0]['text'];
+    $before = $pdo->query($sql)->fetch(PDO::FETCH_NUM);
+    foreach ($pdo->query($kept)->fetch(PDO::FETCH_NUM) as $i => $value) {
+        $changed = strlen($before[$i]) > 64 && $literals[$i][0] . $literals[$i][3] !== 'Eu';
+        check($value === ($changed ? '…' : $before[$i]), "$driver: $literals[$i] became $value");
+    }
+
     // What cannot be watched stays as it is.
     $own = $connect([PDO::ATTR_STATEMENT_CLASS => [OwnStatement::class]]);
     check(!(new Client(new Config($agent->path)))->watch($own) && get_class($own->query('select 1')) === OwnStatement::class, 'Another statement class');
@@ -468,11 +557,15 @@ $access = $request(static function (Client $client): void {
     $client->claim('view', true);
     $client->ignoreTables(['Sessions']);
     $client->statement('select * from sessions', [], 0, [], false);
-    $client->statement('select id from letters where id = :id', ['id' => 5], 1, [['id' => 5]], true);
+    $client->statement('select id from letters where id = :id', ['id' => 5], 1, [['id' => 5]], true, 1);
 });
 check($access === ['who' => ['id' => '9', 'role' => 'admin'], 'statements' => [['text' => 'select id from letters where id = :id',
     'mysql' => true, 'bound' => ['id' => '5'], 'count' => 1, 'rows' => [['id' => '5']]]],
     'claims' => [['sign', false, 'letters'], ['view', true, '']], 'partial' => false], 'By hand: ' . json_encode($access));
+$access = $request(static function (Client $client): void {
+    $client->statement('select * from letters a join letters b on true', [], 1, [['id' => 5]], false, 2);
+});
+check($access['statements'][0]['rows'] === [] && $access['statements'][0]['count'] === 1 && $access['partial'], 'Two columns of one name');
 check($request(static function (): void {
     Client::current()->setPerson(null);
 }) === null, 'A person who was forgotten');
@@ -488,8 +581,8 @@ ember_claim('nothing', true);
 $client = new Client(new Config($agent->path, 200000));
 $client->startScope();
 $client->setPerson(['id' => 7]);
-for ($i = 0; $i < 60; $i++) {
-    $client->statement('select ' . str_repeat('x', 1000), [], 0, [], false);
+for ($i = 0; $i < 48; $i++) {
+    $client->statement('select ' . str_repeat('x', 1300), [], 0, [], false);
 }
 $client->finishHttp($get, str_repeat('b', 150000), 200, 0);
 $event = fields($agent->capture()['events'][0]);

@@ -49,6 +49,10 @@ $access->row($access->statement('select * from letters where doctor_id=? and sta
 $access->statement('update `letters` set state = :state where id = :id', true, ['state' => 'signed', 'id' => 12], 1);
 $access->statement("insert into notes (letter_id, text) values (12, 'fine'), (13, null)", false, [], 2);
 $access->statement('delete from drafts where id = $1', false, [5], 1);
+$text = str_repeat("It''s long. ", 20);
+$access->statement("update letters set state = E'signed', body = '$text', note = \$a\$$text\$a\$, name = E'\\'$text' where id = 12 -- it's", false, [], 1);
+$access->statement("insert into letters (id, body, name, state, fee) values (14, '\\'$text', \"it's $text\", /*! 'draft' */, '12.50')", true, [], 1);
+$access->row($access->statement('select * from letters where fee > ?', true, ['12.50'], 1), ['id' => '15', 'fee' => '-3.10', 'at' => '2026-12-31']);
 $access->claim('sign', false, 'letters');
 $access = Pb::bytes(23, $access->encode());
 

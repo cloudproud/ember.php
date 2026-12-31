@@ -135,6 +135,57 @@ foreach ($vectors['vectors'] as $case) {
     }
 }
 
+// What the SDK sends of the same answers, without long texts and amounts, gives the same observation.
+$value = static fn(array $cell): mixed => $cell['truth'] ?? $cell['text'] ?? (isset($cell['number']) ? (int) $cell['number'] : null);
+$rows = static fn(?array $rows): array => empty($rows['columns']) ? [] : array_map(static fn(array $row): array
+    => array_combine($rows['columns'], array_map($value, $row)), array_filter(array_chunk($rows['cells'] ?? [], count($rows['columns'])),
+        static fn(array $row): bool => count($row) === count($rows['columns'])));
+$sent = 0;
+$same = static function (string $name, array $access, string $rules = '') use ($key, $value, $rows, &$sent): void {
+    $sdk = new Ember\Access([]);
+    $sdk->person($rows($access['who'] ?? null)[0] ?? null);
+    foreach ($access['claims'] ?? [] as $claim) {
+        $sdk->claim($claim['name'] ?? '', $claim['allowed'] ?? false, $claim['kind'] ?? '');
+    }
+    foreach ($access['statements'] ?? [] as $s) {
+        $bound = array_map($value, $s['bound'] ?? []);
+        $at = $sdk->statement($s['text'] ?? '', $s['mysql'] ?? false, isset($s['names']) ? array_combine($s['names'], $bound) : $bound,
+            (int) ($s['count'] ?? 0));
+        foreach ($at === null ? [] : $rows($s['rows'] ?? null) as $row) {
+            $sdk->row($at, $row);
+        }
+    }
+    $observe = static fn(string $bytes): string => (new Access(new Hashes($key), new Redaction($rules)))->observe(24, $bytes);
+    $got = $observe($sdk->encode());
+    check($got === $observe(access($access)), "$name: another observation of what the SDK sends");
+    ++$sent;
+};
+foreach ($vectors['vectors'] as $case) {
+    $access = $case['access'];
+    $columns = array_merge([$access['who']['columns'] ?? []], array_map(static fn(array $s): array => $s['rows']['columns'] ?? [], $access['statements'] ?? []));
+    // Not what PHP can hold: two columns of one name. Nor what the SDK leaves out itself: more than fits, and claims made twice.
+    if (!empty($access['partial']) || array_filter($columns, static fn(array $names): bool => count($names) !== count(array_unique($names)))
+        || count($access['statements'] ?? []) > 48 || count($access['claims'] ?? []) > 32) {
+        continue;
+    }
+    $same($case['name'], $access, $case['rules'] ?? '');
+}
+$long = str_repeat("It''s long. ", 20);
+$texts = ["'$long'", "'" . str_repeat('7', 65) . "'", "'" . str_repeat('7', 18) . "'", "'draft'", "'12.50'", '12.50', "E'\\'$long'", "E'\\u0064raft'", "'" . str_repeat('\\d', 60) . "'",
+    "\$\$$long\$\$", "\$a\$draft\$a\$", '"' . $long . '"', "x'" . str_repeat('41', 40) . "'", "N'$long'", "/* ' */ '$long'", "/*! '$long' */", "'it\\'s $long'",
+    "'" . str_repeat('\\a', 40) . "7\\7\\7'", "E'" . str_repeat('\\x61', 20) . "123'", "'no end $long", "'a' /* no end '$long'"];
+foreach ($texts as $text) {
+    foreach ([true, false] as $mysql) {
+        foreach (["update letters set state = $text, body = '$long' where id = 5 and kind = $text", "insert into letters (id, state, body) values (5, $text, '$long'), (6, 'sent', $text)",
+            "select * from letters where state = $text and kind in ('b', $text) and body <> '$long' and doctor = 7"] as $sql) {
+            $same($sql, ['who' => ['columns' => ['id', 'fee'], 'cells' => [['number' => '7'], ['text' => '12.50']]], 'statements' => [
+                ['text' => $sql, 'mysql' => $mysql, 'count' => '1', 'bound' => [['text' => '-3.10']], 'rows' => ['columns' => ['id', 'fee', 'at', 'state', 'name', 'doctor'],
+                    'cells' => [['text' => '5'], ['text' => '12.50'], ['text' => '2026-12-31'], ['text' => 'draft'], ['text' => 'Jansen'], ['text' => '7']]]]]]);
+        }
+    }
+}
+echo "Verified $sent observations of what the SDK sends\n";
+
 /** What one sealed event holds. */
 function opened(array $batch, array $item, OpenSSLAsymmetricKey $private): string
 {

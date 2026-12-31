@@ -31,11 +31,11 @@ final class Access
     private const SOMETHING = "\u{2026}";
     /**
      * The values that are more than "something" (docs/contract.md, "Access"): a number, a word and a key. The letters of a word are
-     * those of ASCII and of Latin-1 but `×` and `÷`, all small or all capital.
+     * those of ASCII and of Latin-1 but `×` and `÷`, all small or all capital; the name of a class, as in `App\Models\User`, is one too.
      */
     private const FORMS = '/^(?:0|-?[1-9][0-9]{0,17}|(?=.{1,32}$)(?:[a-z]|\xc3[\x9f-\xb6\xb8-\xbf])(?:[0-9a-z_.:-]|\xc3[\x9f-\xb6\xb8-\xbf])*+'
         . '|(?=.{1,32}$)(?:[A-Z]|\xc3[\x80-\x96\x98-\x9e])(?:[0-9A-Z_.:-]|\xc3[\x80-\x96\x98-\x9e])*+'
-        . '|(?=(?:[^0-9]*+[0-9]){3})[0-9A-Za-z_-]{16,64})$/D';
+        . '|(?=(?:[^0-9]*+[0-9]){3})[0-9A-Za-z_-]{16,64}|(?=.{1,64}$)[A-Za-z_][0-9A-Za-z_]*+(?:\\\\[A-Za-z_][0-9A-Za-z_]*+)++)$/D';
     /**
      * The statements with records, the first group being a write, or those that start with a comment. Of one that begins with `WITH` a
      * producer reads no records, but which names it can have given to something secret.

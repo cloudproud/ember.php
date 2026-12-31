@@ -104,15 +104,21 @@ $access->row($at, ['id' => 12, 'state' => 'signed', 'big' => $long, 'bad' => "\x
 $access->statement('update users set password = :password, seen = :seen where id = :id', true,
     [':password' => 'hunter2', 'seen' => 'x y', ':id' => '7'], 1);
 $got = access($access->encode());
-check($got === ['who' => ['id' => '7', 'role' => 'doctor', 'admin' => false], 'statements' => [
+check($got === ['who' => ['id' => '7', 'role' => 'doctor', 'boss' => null, 'admin' => false], 'statements' => [
     ['text' => 'select * from letters where id = ? and x = ?', 'mysql' => false, 'bound' => ['12', 'draft'], 'count' => 0, 'rows' => [
         ['id' => '12', 'state' => 'signed', 'big' => '…', 'bad' => '…', 'open' => false, 'scan' => '…', 'none' => null,
-            'remember_token' => '…', 'api_key' => null, 'price' => '…', 'empty' => '']]],
+            'remember_token' => '…', 'api_key' => '', 'price' => '…', 'empty' => '']]],
     ['text' => 'update users set password = :password, seen = :seen where id = :id', 'mysql' => true,
         'bound' => ['id' => '7', 'password' => '…', 'seen' => '…'], 'count' => 1, 'rows' => []]],
     'claims' => [], 'partial' => false], 'Values: ' . json_encode($got));
 check(stream_get_contents($stream) === 'scan', 'A stream was read');
 check($access->encode() === '' && $access->statement('select 1', false, [], 1) === null, 'Collected after the end');
+
+// Of a person nothing is sent while nothing is known but what is empty, a text or a secret.
+$access = new Access([]);
+$access->person(['id' => null, 'role' => '', 'name' => 'Anna de Wit', 'password' => 'x']);
+$access->statement('select * from letters', false, [], 1);
+check($access->encode() === '', 'A person of whom nothing is known');
 
 // Statements about the framework's own tables, and those without records.
 foreach (['select * from sessions where id = ?' => false, 'SELECT * FROM "sessions" WHERE id = ?' => false,
@@ -189,7 +195,8 @@ check(count($got['statements']) > 5 && $got['partial'] && end($got['statements']
 $values = ['12.50' => '…', '-3.10' => '…', '1e3' => '…', '.5' => '…', '+1' => '…', '007' => '…', '-0' => '…', '2026-12-31' => '…',
     'Jansen' => '…', 'a b' => '…', "draft\n" => '…', str_repeat('a', 33) => '…', '12' => '12', '-7' => '-7', '0' => '0', 'draft' => 'draft', 'A-1.b' => '…', 'A-1.B:C' => 'A-1.B:C',
     '999999999999999999' => '999999999999999999', '018e8a56-45dd-78e1-b18b-c3d41584c76c' => '018e8a56-45dd-78e1-b18b-c3d41584c76c',
-    'abcdefghijklmnop12' => 'abcdefghijklmnop12', '1234567890123456.5' => '…'];
+    'cliënt' => 'cliënt', 'ÉÉN' => 'ÉÉN', 'Cliënt' => '…', 'clIËnt' => '…', 'a÷b' => '…', 'A×B' => '…', 'straße' => 'straße', 'ăb' => '…', str_repeat('é', 16) => str_repeat('é', 16),
+    str_repeat('é', 17) => '…', '018E8A56-45DD-78E1-B18B-C3D41584C76C' => '018E8A56-45DD-78E1-B18B-C3D41584C76C', 'abcdefghijklmnop12' => 'abcdefghijklmnop12', '1234567890123456.5' => '…'];
 $row = array_combine(array_map(static function (int $i): string { return "c$i"; }, range(1, count($values))), array_map('strval', array_keys($values)));
 $want = array_combine(array_keys($row), array_values($values));
 $got = $filled(static function (Access $access) use ($row): void {

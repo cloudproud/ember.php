@@ -29,8 +29,13 @@ final class Access
     private const TEXT = 64;
     /** Stands for every value whose form alone says that it is there. */
     private const SOMETHING = "\u{2026}";
-    /** The values that are more than "something" (docs/contract.md, "Access"): a number, a word and a key. */
-    private const FORMS = '/^(?:0|-?[1-9][0-9]{0,17}|[a-z][0-9a-z_.:-]{0,31}|[A-Z][0-9A-Z_.:-]{0,31}|(?=(?:[^0-9]*+[0-9]){3})[0-9A-Za-z_-]{16,64})$/D';
+    /**
+     * The values that are more than "something" (docs/contract.md, "Access"): a number, a word and a key. The letters of a word are
+     * those of ASCII and of Latin-1 but `×` and `÷`, all small or all capital.
+     */
+    private const FORMS = '/^(?:0|-?[1-9][0-9]{0,17}|(?=.{1,32}$)(?:[a-z]|\xc3[\x9f-\xb6\xb8-\xbf])(?:[0-9a-z_.:-]|\xc3[\x9f-\xb6\xb8-\xbf])*+'
+        . '|(?=.{1,32}$)(?:[A-Z]|\xc3[\x80-\x96\x98-\x9e])(?:[0-9A-Z_.:-]|\xc3[\x80-\x96\x98-\x9e])*+'
+        . '|(?=(?:[^0-9]*+[0-9]){3})[0-9A-Za-z_-]{16,64})$/D';
     /** The statements with records, the first group being a write, or those that start with a comment. */
     private const RECORDS = '~^(?:[\s(]++|/\*.*?\*/|(?:--|\#)[^\n]*+\n)*+(?:select|(insert|update|delete|replace))\b|^[\s(]*+(?:--|\#|/\*)~is';
     private const TABLE = '/\b(?:from|into|update)\s+(?:only\s+)?([^\s,;()]+)/i';
@@ -219,17 +224,20 @@ final class Access
         [$person, $statements, $writes, $claims, $partial] = [$this->person, $this->statements, $this->writes, $this->claims, $this->partial];
         $this->close();
         $columns = $cells = '';
+        $known = false;
         foreach ($person ?? [] as $name => $value) {
             if (!\is_string($name) || ($value !== null && !\is_scalar($value)) || self::secret($name)) {
                 continue;
             }
             $cell = self::cell($value);
-            if ($cell !== self::cell(null) && $cell !== self::cell('') && $cell !== self::cell(self::SOMETHING)) {
+            if ($cell !== self::cell(self::SOMETHING)) {
                 $columns .= Pb::bytes(1, Pb::utf8($name));
                 $cells .= $cell;
+                // What is empty says nothing without something that is not.
+                $known = $known || ($value !== null && $value !== '');
             }
         }
-        if ($columns === '') {
+        if (!$known) {
             return '';
         }
         $out = Pb::bytes(1, $columns . $cells);
@@ -326,10 +334,10 @@ final class Access
         return $tag . \chr($size + 2) . "\x1a" . \chr($size) . $value;
     }
 
-    /** A secret value: whether it is empty is all that counts. */
+    /** A secret value: whether it is empty is all that counts, and SQL tells an empty text from NULL. */
     private static function hidden($value): ?string
     {
-        return $value === null || $value === '' ? null : self::SOMETHING;
+        return $value === null || $value === '' ? $value : self::SOMETHING;
     }
 
     private static function secret(string $name): bool

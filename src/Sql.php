@@ -317,7 +317,7 @@ class Sql
         return [self::LITERAL, substr($this->sql, $open, $close - $open)];
     }
 
-    /** The length of the operator at $at; PostgreSQL's end before a comment and mostly before a sign. */
+    /** The length of the operator at $at; PostgreSQL's has at most 63 bytes, and ends before a comment and mostly before a sign. */
     private function operator(int $at): int
     {
         if ($this->mysql) {
@@ -331,9 +331,12 @@ class Sql
         if (substr_compare($this->sql, '::', $at, 2) === 0) {
             return 2;
         }
-        $run = substr($this->sql, $at, strspn($this->sql, '+-*/<>=~!@#%^&|`?', $at));
+        $run = substr($this->sql, $at, strspn($this->sql, '+-*/<>=~!@#%^&|`?', $at, 65)); // and whether a comment ends 63
         if (preg_match('~^.+?(?=--|/\*)~s', $run, $m)) {
             $run = $m[0];
+        }
+        if (strlen($run) > 63) {
+            return 1;
         }
         if (strlen($run) > 1 && strcspn($run, '~!@#%^&|`?') === strlen($run)) {
             return max(1, strlen(rtrim($run, '+-')));

@@ -118,8 +118,12 @@ $same = static function (string $name, array $access, string $rules = '') use ($
         $bound = array_map($value, $s['bound'] ?? []);
         $at = $sdk->statement($s['text'] ?? '', $s['mysql'] ?? false, !empty($s['names']) ? array_combine($s['names'], $bound) : $bound,
             (int) ($s['count'] ?? 0));
-        foreach ($at === null ? [] : $rows($s['rows'] ?? null) as $row) {
-            $sdk->row($at, $row);
+        // By position where PHP cannot hold the names as keys, else by name.
+        $names = $s['rows']['columns'] ?? [];
+        $keys = count($names) === count(array_unique($names)) && !array_filter($names, static fn(string $name): bool => $name === '' || is_numeric($name));
+        foreach ($at === null || !$names ? [] : array_chunk($s['rows']['cells'] ?? [], count($names)) as $row) {
+            $row = array_map($value, $row);
+            count($row) !== count($names) || ($keys ? $sdk->row($at, array_combine($names, $row)) : $sdk->values($at, $row, $names));
         }
     }
     $observe = static fn(string $bytes): string => (new Access(new Hashes($key), new Redaction($rules)))->observe(24, $bytes);
@@ -129,9 +133,9 @@ $same = static function (string $name, array $access, string $rules = '') use ($
 };
 foreach ($vectors['vectors'] as $case) {
     $access = $case['access'];
-    $columns = array_merge([$access['who']['columns'] ?? []], array_map(static fn(array $s): array => $s['rows']['columns'] ?? [], $access['statements'] ?? []));
-    // Not what PHP can hold: two columns of one name. Nor what the SDK leaves out itself: more than fits, and claims made twice.
-    if (!empty($access['partial']) || array_filter($columns, static fn(array $names): bool => count($names) !== count(array_unique($names)))
+    $columns = $access['who']['columns'] ?? [];
+    // Not what PHP can hold: a person with two columns of one name. Nor what the SDK leaves out itself: more than fits, and claims made twice.
+    if (!empty($access['partial']) || count($columns) !== count(array_unique($columns))
         || count($access['statements'] ?? []) > 48 || count($access['claims'] ?? []) > 32) {
         continue;
     }
@@ -158,13 +162,12 @@ for ($n = 0; $n < 500; ++$n) {
     foreach ($access['statements'] as $i => $s) {
         $columns = $s['rows']['columns'] ?? [];
         $text = ltrim($s['text'], "( \n");
-        if (count($columns) !== count(array_unique($columns)) || array_filter($columns, static fn(string $c): bool => $c === '' || is_numeric($c))
-            || count($s['names']) !== count(array_unique($s['names'])) || !preg_match('~^(?:(?:select|insert|update|delete|replace)\b|/\*)~i', $text)) {
+        if (count($s['names']) !== count(array_unique($s['names'])) || !preg_match('~^(?:(?:select|with|insert|update|delete|replace)\b|/\*)~i', $text)) {
             unset($access['statements'][$i]);
-        } elseif ($columns) {
+        } elseif ($columns && count($s['rows']['cells']) >= count($columns)) {
             $access['statements'][$i]['rows']['cells'] = array_slice($s['rows']['cells'], 0, 12 * count($columns));
         } else {
-            unset($access['statements'][$i]['rows']); // values without a column
+            unset($access['statements'][$i]['rows']); // values without a column, or names without a row
         }
     }
     $same(json_encode($access, JSON_THROW_ON_ERROR), $access, ['', 'access.*.state, access.who.role'][$n % 2]);

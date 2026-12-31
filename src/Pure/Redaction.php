@@ -50,6 +50,8 @@ final class Redaction
      * with what stands before them, and the last one of these, which ends the path
      */
     private array $rules = [];
+    /** One of them can be about records. */
+    private bool $ofAccess;
     private ?SensitiveParameterValue $identity;
 
     /** @param string $rules separated by commas or whitespace */
@@ -62,6 +64,7 @@ final class Redaction
         foreach ($rules as $rule) {
             $this->rules[] = self::rule($rule);
         }
+        $this->ofAccess = $this->reached('access');
         $length = strlen($identityKey);
         if ($length !== 0 && ($length < 32 || $length > 1024)) {
             throw new InvalidArgumentException('Invalid identity key file: expected a key of 32-1024 bytes');
@@ -222,7 +225,7 @@ final class Redaction
      */
     public function hides(string $table, string $column): bool
     {
-        if (!$this->rules) {
+        if (!$this->ofAccess) {
             return false;
         }
         $path = "access.$table.$column";

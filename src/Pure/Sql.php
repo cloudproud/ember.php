@@ -264,7 +264,10 @@ final class Sql extends \Ember\Sql
         };
         do {
             $name = $part;
-        } while (($next()[2] ?? '') === '.' && ($part = self::identifier($next())) !== null);
+            // Behind a dot a reserved word is a name too.
+            $part = ($next()[2] ?? '') === '.' ? $next() : null;
+            $part = self::identifier($part) ?? self::word($part);
+        } while ($part !== null);
         return [$name, min($i + 1, count($t))];
     }
 
@@ -297,7 +300,7 @@ final class Sql extends \Ember\Sql
                 [$call, $list, $others, $joined] = array_pop($levels) ?? [$call, $list, $others, $joined];
             } elseif ($is === ',') {
                 $named = $list;
-            } elseif ($type <= self::WORD) {
+            } elseif ($type <= self::WORD && $before !== '.') {
                 $named = match ($is) {
                     'JOIN', 'STRAIGHT_JOIN', 'INTO' => true,
                     // `a IS DISTINCT FROM b` compares.

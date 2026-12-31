@@ -166,6 +166,11 @@ final class Statements
 
     private function table(): string
     {
+        if ($this->once(12)) {
+            // What is no table, or one whose columns get other names.
+            return $this->pick(['(select id, state from notes) q', 'lateral (select 1 as d) as l', 'unnest(array[1, 2]) d', 'letters as l (a, b)', '(values (1, 2)) x (id, d)',
+                '(letters l join notes n using (id))', '((users))', 'generate_series(1, 3)', 'letters for system_time all', 'json_table(d)']);
+        }
         $table = $this->pick(self::TABLES);
         $table = match ($this->random->getInt(0, 9)) {
             0, 1 => $this->quoted($table),
@@ -179,14 +184,32 @@ final class Statements
 
     private function item(): string
     {
-        return $this->pick(['*', '*', 'l.*', $this->name(), $this->name(), $this->name(), $this->name() . ' as ' . $this->pick(['d', 'state', '"D"', 'role', 'n']),
+        return $this->pick([$this->name() . $this->pick(['::text', '::timestamp with time zone', '::double precision', '::character varying(3)[]', '::numeric(10, 2)[3]'])
+                . $this->pick(['', ' as d', ' state']), 'cast(' . $this->name() . ' as char)' . $this->pick(['', ' d', '::text as id']), 'x.*', 'letters.*', 'n.*', 'q.id', 'notes.state',
+            'binary ' . $this->name(), $this->name() . ' isnull', $this->pick(['1', 'null', '?', 'f(id)', "'x'", '1::int', 'a[1]']) . $this->pick([' ', ' as ']) . $this->pick(['d', 'state', "'n'"]),
+            $this->name() . ' as ' . str_repeat('é', 31) . $this->pick(['', 'x', 'é']) . 'id', '*', '*', 'l.*', $this->name(), $this->name(), $this->name(), $this->name() . ' as ' . $this->pick(['d', 'state', '"D"', 'role', 'n']),
             $this->name() . ' ' . $this->pick(['d', 'owner_id']), 'count(*)', 'count(*) as n', $this->value(), $this->value() . ' as d', 'upper(' . $this->name() . ')',
             'coalesce(' . $this->name() . ', ' . $this->name() . ')', 'max(diagnosis) d', 'distinct ' . $this->name(), 'count(distinct ' . $this->name() . ')',
             'extract(year from ' . $this->name() . ') as y', 'case when ' . $this->name() . ' = 1 then api_token else state end as state']);
     }
 
+    /** A list of columns of two tables, each by what its table is called. */
+    private function joined(): string
+    {
+        $column = fn(): string => $this->pick(['l', 'n', 'l', 'n', 'x']) . '.' . $this->pick(['*', 'id', 'state', 'owner_id', 'diagnosis', 'note'])
+            . $this->pick(['', '', '', ' as d', ' as id', ' state']);
+        $column = fn(): string => str_replace(['.* as d', '.* as id', '.* state'], '.*', $this->once(8) ? $this->pick(['*', 'id', 'count(*) c', 'max(note)']) : $column());
+        return 'select ' . $this->many(1, 4, $column) . ' from ' . $this->pick(['letters l', 'letters as l', '`letters` l', '"letters" as "l"', 'letters L'])
+            . $this->pick([' join ', ' left join ', ', ', ' cross join ']) . $this->pick(['notes n', 'notes as n', 'users n', '(select id, state from notes) n', '(users n)'])
+            . $this->pick([' on l.id = n.id', ' using (id)', '']) . $this->pick([' join users x on true', '', '', ''])
+            . ' where ' . $this->pick(['l', 'n']) . '.' . $this->pick(['id', 'owner_id']) . ' = ' . $this->value() . $this->pick(['', ' and ' . $this->condition()]);
+    }
+
     private function query(): string
     {
+        if ($this->depth === 0 && $this->once(3)) {
+            return $this->joined();
+        }
         ++$this->depth;
         $from = $this->depth > 6 || !$this->once(8) ? $this->table() : '(' . $this->query() . ') ' . $this->pick(['d', 'as x', '']);
         $query = $this->pick(['select ', 'SELECT ', 'select distinct ', 'select all ']) . $this->many(1, 3, $this->item(...)) . $this->pick([' from ', ' FROM ']) . $from
@@ -217,8 +240,8 @@ final class Statements
                 . ($this->once(8) ? $this->pick([', ', ' join ']) . $this->table() . $this->pick([' using (id)', '']) : '')
                 . $this->pick([' set ', ' SET ']) . $this->set() . ($this->once(8) ? ' from ' . $this->table() : '')
                 . ($this->once(8) ? '' : ' where ' . $this->condition()) . $this->returning() . $this->pick(['', '', ' limit 1', ' order by id']),
-            7 => $this->pick(['delete from ', 'DELETE FROM ', $this->mysql ? 'delete quick from ' : 'delete from only ']) . $this->table()
-                . ($this->once(8) ? ' using ' . $this->table() : '') . ($this->once(8) ? '' : ' where ' . $this->condition()) . $this->returning(),
+            7 => $this->pick(['delete from ', 'delete l from ', 'delete letters.* from ', 'delete x, l from ', 'DELETE FROM ', $this->mysql ? 'delete quick from ' : 'delete from only ']) . $this->table()
+                . ($this->once(4) ? $this->pick([' using ', ' join ', ', ']) . $this->table() : '') . ($this->once(8) ? '' : ' where ' . $this->condition()) . $this->returning(),
             default => $this->pick(['insert into ', 'INSERT INTO ', 'replace into ', 'insert ignore into ', 'insert ']) . $this->table() . match ($this->random->getInt(0, 7)) {
                 0 => ' set ' . $this->set() . $this->pick(['', ' as new on duplicate key update id = 1']),
                 1 => ' (' . $this->many(1, 3, $this->name(...)) . ') ' . $this->query(),
@@ -254,7 +277,14 @@ final class Statements
             return $statement;
         }
         $columns = [];
-        for ($n = $this->random->getInt(0, 7); $n > 0; --$n) {
+        // As a database gives them: what the list names, in its order, with those of the table in place of `*`.
+        if ($this->once(2) && preg_match('/^\W*(?:select(?: distinct| all)?|.*\sreturning)\s(.*?)(?:\sfrom\s|$)/is', $sql, $list)) {
+            foreach (explode(', ', $list[1]) as $item) {
+                array_push($columns, ...(str_ends_with($item, '*') ? $this->pick([['id', 'state', 'owner_id'], ['id', 'diagnosis', 'id', 'state'], ['ID', 'd']])
+                    : [mb_strcut(trim(preg_replace('/^.*[\s.]/s', '', $item), '`"'), 0, 63, 'UTF-8')]));
+            }
+        }
+        for ($n = $columns ? (int) $this->once(8) : $this->random->getInt(0, 7); $n > 0; --$n) {
             $columns[] = $this->once(4) ? $this->pick(['d', 'D', 'n', 'STATE', 'count(*)', 'max', 'y', 'odd name', 'x+1', '?column?', "it's", 'Owner_ID', 'apiToken', '5', ''])
                 : $this->pick(self::NAMES);
         }

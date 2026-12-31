@@ -29,12 +29,16 @@ final class Access
     private const MAX_RECORDS = 24;
     private const MAX_VALUES = 255;
     private const MAX_NAME = 128;
-    /** A longer statement writes or lists many records at once; it is left out. */
+    /** A longer statement is left out, as is one with more parentheses within each other or more tables. */
     private const MAX_SQL = 64 << 10;
-    /** Parentheses around a condition or a value, then those of a whole statement, and its names times its tables. */
-    private const MAX_DEPTH = 8;
     private const MAX_NESTED = 64;
+    private const MAX_TABLES = 64;
+    /** Parentheses around a condition or a value: what lies deeper is not read. */
+    private const MAX_DEPTH = 8;
+    /** Names of a statement times its tables that are compared with the rules; one with more may name anything. */
     private const MAX_NAMED = 16 << 10;
+    /** Bytes of a name that PostgreSQL gives back. */
+    private const MAX_LABEL = 63;
 
     // Did
     private const READ = 1;
@@ -63,42 +67,66 @@ final class Access
 
     // Sets of words and operators, as {@see self::outside()} takes them.
     private const COMMA = [',' => 1];
-    /** What ends a condition or a list of tables. */
+    /** What ends a condition or a list of tables, but for some uses of `FOR` ({@see self::ends()}), and the latter with `WHERE`. */
     private const ENDS = ['GROUP' => 1, 'ORDER' => 1, 'LIMIT' => 1, 'RETURNING' => 1, 'OFFSET' => 1, 'HAVING' => 1, 'UNION' => 1, 'EXCEPT' => 1,
         'INTERSECT' => 1, 'FOR' => 1, 'WINDOW' => 1, 'FETCH' => 1, 'LOCK' => 1, 'INTO' => 1];
-    /** What ends an item of a list of what to select. */
-    private const ENDS_ITEM = ['FROM' => 1, 'INTO' => 1, 'WHERE' => 1, 'LIMIT' => 1, 'ORDER' => 1];
+    private const ENDS_TABLES = self::ENDS + ['WHERE' => 1];
+    /** What goes on with a list of tables. */
+    private const ANOTHER = [',' => 1, 'JOIN' => 1, 'STRAIGHT_JOIN' => 1, 'USING' => 1];
+    /** What makes one of them a query. */
+    private const QUERY = ['SELECT' => 1, 'VALUES' => 1];
+    /** What can stand before what is selected. */
+    private const HOW = ['ALL', 'DISTINCTROW', 'HIGH_PRIORITY', 'STRAIGHT_JOIN', 'SQL_SMALL_RESULT', 'SQL_BIG_RESULT', 'SQL_BUFFER_RESULT',
+        'SQL_CACHE', 'SQL_NO_CACHE', 'SQL_CALC_FOUND_ROWS'];
+
+    // Where a column is from (`Of`): the main table, that or another one, or a query or a call that made it. Of another table it
+    // is the kind of that, a string.
+    private const MAIN = 1;
+    private const ANY = 2;
+    private const MADE = 3;
+
+    // One of what a statement gives back (`Item`): `*` or `p.*` with where it is from; the name under which a column comes back, its
+    // own and where that is from; or an expression, with its name where the statement gives it one.
+    private const ALL = 0;
+    private const COLUMN = 1;
+    private const EXPRESSION = 2;
 
     // The statement being read (`Text`).
     /** @var list<array{int,string,string}> {@see Sql::tokens()} */
     private array $t = [];
+    /** 0, and no kind, of one that says nothing of records. */
     private int $did = 0;
-    /** @var array{kind:string,called:string,end:int,joined:bool} the main table, what the rest calls it, where that ends, and whether
-     *     it reads others beside it */
-    private array $table = ['kind' => '', 'called' => '', 'end' => 0, 'joined' => false];
+    /** @var array{string,?string} what the rest calls the main table, and its kind; a query, a call and a table that gives its columns
+     *     other names have none (`Source`) */
+    private array $main = ['', null];
+    /** @var array<?string> the kinds of the others by what they are called, of two the first */
+    private array $others = [];
+    /** Where a column is from that is named without its table. */
+    private int $any = self::MAIN;
+    /** Where the main table of an `INSERT` ends. */
+    private int $end = 0;
     /** @var list<int> of each token, how many `?` came before it */
     private array $asked = [];
-    /** @var ?array<int,?int> {@see self::bracket()} */
-    private ?array $brackets = null;
+    /** @var array<int> of each parenthesis that opens, behind the one that closes it */
+    private array $closed = [];
     private bool $mysql = false;
     /** @var list<?array{int,string}> the values sent beside it */
     private array $bound = [];
     /** @var array<int> the places of those with a name */
     private array $names = [];
     private int $count = 0;
-    private string $rows = '';
+    /** @var list<string> the names of what came back */
+    private array $labels = [];
+    /** @var list<string> and row by row the encoded values */
+    private array $cells = [];
     /** It brings queries together (`UNION`): nothing says which of them a row is from. */
     private bool $several = false;
-    /** @var array<true> the names in it */
+    /** @var array<?bool> the names in it, each with whether it is hidden once that was asked, else null */
     private array $said = [];
-    /** @var array<true> and the tables among them */
+    /** @var array<true> and the tables */
     private array $tables = [];
-    /** @var array<true> the names in it that are secret, as it spells them, or that a rule redacts in one of its tables */
-    private array $secret = [];
-    /** @var array<bool> names that come back and that it made itself, with whether a secret one is in what it was made of */
-    private array $made = [];
-    /** Every other name that comes back is the schema's. */
-    private bool $all = false;
+    /** @var list<array> what the outermost list selects, or a change returns */
+    private array $items = [];
 
     /** @var array<bool> what {@see self::sensitive()} and {@see self::redacted()} said during this request */
     private array $sensitive = [];
@@ -245,11 +273,11 @@ final class Access
     /**
      * Takes an encoded statement as the one to read.
      *
-     * @return ?bool false for one that says nothing of records; null for one that is too long or has no end, or a text of several
+     * @return bool false for one that is too long, has no end or a name that no schema has, or a text of several
      */
-    private function statement(#[\SensitiveParameter] string $of): ?bool
+    private function statement(#[\SensitiveParameter] string $of): bool
     {
-        [$text, $this->mysql, $this->count, $this->rows] = ['', false, 0, ''];
+        [$text, $rows, $this->mysql, $this->count] = ['', '', false, 0];
         $this->bound = $this->names = $names = [];
         foreach (Wire::fields($of, PHP_INT_MAX) as [$tag, $type, $value]) {
             if ($tag <= 6 && $type !== ($tag === 2 || $tag === 5 ? 0 : 2)) {
@@ -261,92 +289,92 @@ final class Access
                 3 => $this->bound[] = self::cell($value),
                 4 => $names[] = ltrim(self::utf8($value), ':'),
                 5 => $this->count = $value,
-                6 => $this->rows .= $value,
+                6 => $rows .= $value,
                 default => null,
             };
         }
+        [$this->labels, $this->cells] = self::decoded($rows);
         if (strlen($text) > self::MAX_SQL || ($t = Sql::tokens($text, $this->mysql)) === null) {
-            return null;
+            return false;
         }
         while ($t && end($t)[2] === ';') {
             array_pop($t);
         }
+        $depth = 0;
+        foreach ($t as [, , $is]) {
+            $depth += (int) ($is === '(') - (int) ($is === ')');
+            if ($is === ';' || $depth < 0 || $depth > self::MAX_NESTED) {
+                return false;
+            }
+        }
+        if ($depth !== 0) {
+            return false;
+        }
         $this->t = $t;
         // Those around the whole of it, or around the first of several queries.
-        for ($n = 0; $n < self::MAX_DEPTH && $this->op(0, '('); ++$n) {
-            $end = $this->closed(0);
-            if ($end === null) {
-                return null;
+        for ($n = 0; $n < self::MAX_NESTED && $this->op(0, '('); ++$n) {
+            for ($depth = 1, $end = 1; $depth > 0; ++$end) {
+                $depth += (int) $this->op($end, '(') - (int) $this->op($end, ')');
             }
             array_splice($this->t, $end - 1, 1);
             array_shift($this->t);
         }
-        $this->brackets = null;
-        $this->asked = [];
-        $asked = $depth = $deepest = 0;
-        foreach ($this->t as [, , $is]) {
-            $this->asked[] = $asked;
-            if ($is === '?') {
-                ++$asked;
-            } elseif ($is === '(') {
-                $deepest = max($deepest, ++$depth);
-            } elseif ($is === ')') {
-                --$depth;
-            } elseif ($is === ';') {
-                return null;
-            }
-        }
-        if ($deepest > self::MAX_NESTED) {
-            return null;
-        }
         $this->did = self::DEEDS[$this->t[0][2] ?? ''] ?? 0;
-        if ($this->did === 0) {
+        $this->tables = [];
+        foreach (Sql::tables($this->t, $this->mysql) as $name) {
+            if (($name = self::name($name)) === null) {
+                return false;
+            }
+            $this->tables[$name] = true;
+        }
+        if (count($this->tables) > self::MAX_TABLES) {
             return false;
+        }
+        $this->asked = $this->closed = $open = [];
+        $asked = 0;
+        foreach ($this->t as $k => [$type, , $is]) {
+            $this->asked[] = $asked;
+            $asked += (int) ($is === '?');
+            if ($is === '(') {
+                $open[] = $k;
+            } elseif ($is === ')') {
+                $this->closed[array_pop($open)] = $k + 1;
+            }
+            if ($type !== Sql::OP && $is !== '' && $this->op($k - 1, '.')) {
+                $this->t[$k][2] = ''; // behind a dot it is a name and none of these words
+            }
         }
         foreach ($names as $n => $name) {
             if ($n < self::MAX_BOUND && $n < count($this->bound)) {
                 $this->names[$name] = $n; // the last of a name counts
             }
         }
-        $this->said = $this->secret = [];
-        $table = match ($this->did) {
-            self::CREATED => $this->table(1, 'INTO'),
-            self::CHANGED => $this->table(1),
-            default => ($k = $this->outside(1, count($this->t), ['FROM' => 1])) === null ? null : $this->table($k + 1),
-        };
-        if ($table === null) {
-            return false;
-        }
-        $this->table = $table;
-        $this->tables = [self::name($table['kind']) => true];
-        foreach (Sql::tables($this->t, $this->mysql) as $name) {
-            if (($name = self::name($name)) !== null) {
-                $this->tables[$name] = true;
-            }
+        [$this->main, $this->others, $this->any] = $this->part() ?? [['', null], [], self::MAIN];
+        $this->end = $this->did === self::CREATED ? $this->table(1, 'INTO')[1] ?? 0 : 0;
+        if ($this->main[1] !== null) {
+            $this->tables[self::name($this->main[1])] = true;
         }
         $this->several = false;
+        $this->said = $this->items = [];
         foreach ($this->t as $k => [, , $is]) {
             $this->several = $this->several || $is === 'UNION' || $is === 'EXCEPT' || $is === 'INTERSECT';
             $spelled = $this->called($k);
-            if ($spelled === null || ($plain = self::name($spelled)) === null) {
+            // The name of a value that was sent is none of the schema.
+            if ($spelled === null || (isset($this->names[$spelled]) && $this->op($k - 1, ':'))) {
                 continue;
             }
-            $known = isset($this->said[$plain]);
-            if ($known && $plain === $spelled) {
-                continue;
+            $plain = self::name($spelled);
+            if ($plain === null) {
+                return false;
             }
-            if ($this->sensitive($spelled) || (!$known && $this->anywhere($plain))) {
-                $this->secret[$plain] = true;
+            $this->said[$plain] ??= null; // a rule is looked for when somebody asks
+            if ($this->sensitive($spelled) || $this->sensitive($plain)) {
+                $this->said[$plain] = true;
             }
-            if ($known) {
-                continue;
-            }
-            if ((count($this->said) + 1) * count($this->tables) > self::MAX_NAMED) {
-                return null;
-            }
-            $this->said[$plain] = true;
         }
-        $this->select();
+        if ($this->main[1] !== null && !$this->several) {
+            $this->items = $this->gives();
+        }
         return true;
     }
 
@@ -360,6 +388,15 @@ final class Access
         return in_array($this->t[$k][2] ?? '', $words, true);
     }
 
+    /** The next `FROM` that ends what is selected: `a IS DISTINCT FROM b` compares. */
+    private function from(int $from, int $to): ?int
+    {
+        while (($k = $this->outside($from, $to, ['FROM' => 1])) !== null && $this->word($k - 1, 'DISTINCT')) {
+            $from = $k + 1;
+        }
+        return $k;
+    }
+
     /** The name at $k: behind a dot a reserved word is one too. */
     private function called(int $k): ?string
     {
@@ -371,11 +408,11 @@ final class Access
     private function folded(int $k): ?string
     {
         $name = $this->called($k);
-        return $name === null || $this->mysql || $this->t[$k][2] === '' ? $name : strtolower($name);
+        return $name === null || $this->mysql || Sql::word($this->t[$k]) === null ? $name : strtolower($name);
     }
 
     /**
-     * The first token of $from..$to outside parentheses that is one of $of.
+     * The first token of $from..$to outside parentheses and brackets that is one of $of.
      *
      * @param array<string,int> $of words and operators as keys
      */
@@ -384,9 +421,9 @@ final class Access
         $t = $this->t;
         for ($depth = 0, $k = $from; $k < $to; ++$k) {
             $is = $t[$k][2];
-            if ($is === '(') {
+            if ($is === '(' || $is === '[') {
                 ++$depth;
-            } elseif ($is === ')') {
+            } elseif ($is === ')' || $is === ']') {
                 --$depth;
             } elseif ($depth === 0 && isset($of[$is])) {
                 return $k;
@@ -405,53 +442,154 @@ final class Access
         return $parts;
     }
 
-    /** Behind the parenthesis that closes the one at $k. */
+    /** Behind the parenthesis that closes the one at $k, or else behind the token there. */
     private function closed(int $k): ?int
     {
-        for ($depth = 0, $n = count($this->t); $k < $n; ++$k) {
-            $depth += (int) $this->op($k, '(') - (int) $this->op($k, ')');
-            if ($depth === 0) {
-                return $k + 1;
-            }
-        }
-        return null;
+        return isset($this->t[$k]) ? $this->closed[$k] ?? $k + 1 : null;
     }
 
     /**
-     * The table named from $k on; of an `UPDATE` or `DELETE` too, whether another one takes part.
+     * Where a condition or a list of tables that begins at $from ends. `FOR JOIN` and `FOR SYSTEM_TIME` go on with a table.
      *
-     * @return ?array{kind:string,called:string,end:int,joined:bool}
+     * @param array<string,int> $ends {@see self::ENDS} or {@see self::ENDS_TABLES}
      */
+    private function ends(int $from, array $ends): int
+    {
+        $to = count($this->t);
+        while (($k = $this->outside($from, $to, $ends)) !== null && $this->word($k, 'FOR') && !$this->word($k + 1, 'UPDATE', 'SHARE', 'NO', 'KEY')) {
+            $from = $k + 1;
+        }
+        return $k ?? $to;
+    }
+
+    /** Whether one of $words is among the tokens $from..$to. @param array<string,int> $words */
+    private function among(int $from, int $to, array $words): bool
+    {
+        for ($k = $from; $k < $to; ++$k) {
+            if (isset($words[$this->t[$k][2]])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The table named at $k, and where it ends. @return ?array{array{string,?string},int} */
     private function table(int $k, string $skip = ''): ?array
     {
         [$kind, $read] = Sql::table($this->t, $k, $this->mysql, $skip) ?? [null, 0];
-        if ($kind === null || !self::named($kind)) {
+        if ($kind === null) {
             return null;
         }
-        for ($at = $read - 1; $this->called($at) !== $kind; --$at);
-        for ($end = $at + 1; $this->op($end, ']') || $this->op($end, ')'); ++$end);
+        for ($at = $read - 1; $this->called($at) !== $kind; --$at) {
+            if ($at === $k) {
+                return null;
+            }
+        }
+        // `ONLY (users)`, and SQL Server's `[users]`
+        $end = $at + 1 + (int) $this->op($at + 1, ']');
+        for ($i = $k; $i < $at; ++$i) {
+            $end += (int) $this->op($i, '(');
+        }
         $called = $this->folded($at);
+        $call = $this->did !== self::CREATED && $this->op($end, '(');
+        if ($call && ($end = $this->closed($end)) === null) {
+            return null;
+        }
         $alias = $end + (int) $this->word($end, 'AS');
-        if (!$this->word($alias, 'SET', 'VALUES', 'VALUE', 'OVERRIDING', 'PARTITION') && ($own = $this->folded($alias)) !== null) {
-            $called = $own;
+        if (!$this->word($alias, 'SET', 'VALUES', 'VALUE', 'OVERRIDING', 'PARTITION') && ($name = $this->folded($alias)) !== null) {
+            $called = $name;
             $end = $alias + 1;
         }
-        $to = count($this->t);
-        $list = $this->outside($end, $to, self::ENDS + ['WHERE' => 1, 'SET' => 1]) ?? $to;
-        $joined = $this->outside($end, $list, [',' => 1, 'JOIN' => 1, 'STRAIGHT_JOIN' => 1, 'USING' => 1]) !== null;
-        for ($k = $this->outside($end, $to, ['SET' => 1]); !$joined && $k !== null; ++$k) {
-            if (($k = $this->outside($k, $to, ['FROM' => 1])) === null) {
-                break;
-            }
-            $joined = !$this->word($k - 1, 'DISTINCT');
-        }
-        return ['kind' => strtr($kind, '.', '_'), 'called' => $called, 'end' => $end, 'joined' => $joined];
+        $made = $call || ($this->did !== self::CREATED && $end > $alias && $this->op($end, '('));
+        return [[$called, !$made && self::named($kind) ? strtr($kind, '.', '_') : null], $end];
     }
 
     /**
-     * The column named at $k, a qualified name's last part, where it ends, and whether it is the main table's for certain.
+     * The tables of a list of them, also within parentheses.
      *
-     * @return ?array{string,int,bool}
+     * @param list<array{string,?string}> $found
+     */
+    private function sources(int $from, int $to, array &$found): void
+    {
+        for ($next = $from; $next !== null;) {
+            $k = $next + (int) $this->word($next, 'LATERAL');
+            $end = $this->op($k, '(') ? $this->closed($k) : null;
+            if ($end === null) {
+                $table = $this->table($k);
+                if ($table !== null) {
+                    $found[] = $table[0];
+                }
+            } elseif ($this->among($k, $end, self::QUERY)) {
+                $found[] = [$this->folded($end + (int) $this->word($end, 'AS')) ?? '', null];
+            } else {
+                $this->sources($k + 1, $end - 1, $found);
+            }
+            for ($next = $k; ($next = $this->outside($next, $to, self::ANOTHER)) !== null;) {
+                // `JOIN b USING (id)` names columns, and `DELETE FROM a USING (SELECT …) b` a table.
+                $using = $this->word($next++, 'USING') && $this->op($next, '(') ? $this->closed($next) : null;
+                if ($using === null || $this->among($next, $using, self::QUERY + ['JOIN' => 1])) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /** The main table, those that take part beside it, and {@see self::$any}. @return ?array{array{string,?string},array<?string>,int} */
+    private function part(): ?array
+    {
+        $n = count($this->t);
+        $all = [];
+        $at = 0;
+        if ($this->did === self::CREATED) {
+            $all[] = $this->table(1, 'INTO')[0] ?? null;
+        } elseif ($this->did === self::CHANGED) {
+            $set = $this->outside(1, $n, ['SET' => 1]);
+            if ($set === null) {
+                return null;
+            }
+            $this->sources(1, $set, $all);
+            // PostgreSQL has the others behind what is set.
+            $from = $this->from($set, $this->ends($set, self::ENDS_TABLES));
+            if ($from !== null) {
+                $this->sources($from + 1, $this->ends($from + 1, self::ENDS_TABLES), $all);
+            }
+        } elseif ($this->did !== 0) {
+            $from = $this->from(1, $n);
+            if ($from === null) {
+                return null;
+            }
+            $this->sources(++$from, $this->ends($from, self::ENDS_TABLES), $all);
+            // `DELETE c FROM posts p JOIN comments c`, and `DELETE c.* FROM …`
+            if ($this->did === self::DELETED && $from > 2) {
+                $of = $this->folded($from - ($from > 4 && $this->op($from - 2, '*') ? 4 : 2));
+                $at = $of === null ? false : array_search($of, array_column($all, 0), true);
+            }
+        }
+        if ($at === false || !isset($all[$at])) {
+            return null;
+        }
+        $main = $all[$at];
+        unset($all[$at]);
+        $others = [];
+        $any = $all ? self::ANY : self::MAIN;
+        foreach ($all as [$called, $kind]) {
+            $others += [$called => $kind];
+            $any = $kind === null ? self::MADE : $any;
+        }
+        return [$main, $others, $any];
+    }
+
+    /** Where a column is from by what its table is called at $k. */
+    private function by(int $k): int|string
+    {
+        $called = $this->folded($k);
+        return $called !== null && $called === $this->main[0] ? self::MAIN : $this->others[$called ?? ''] ?? self::MADE;
+    }
+
+    /**
+     * The column named at $k, a qualified name's last part, where it ends, and where it is from.
+     *
+     * @return ?array{string,int,int|string}
      */
     private function column(int $k): ?array
     {
@@ -462,22 +600,8 @@ final class Access
         while ($this->op($k + 1, '.') && $this->called($k + 2) !== null) {
             $k += 2;
         }
-        $own = $k === $first ? !$this->table['joined'] : $this->folded($k - 2) === $this->table['called'];
         $name = self::name($this->called($k));
-        return $name === null ? null : [$name, $k + 1, $own];
-    }
-
-    /** Behind the next `]` from $k on. They are looked up once: a statement can have many casts without one. */
-    private function bracket(int $k): ?int
-    {
-        if ($this->brackets === null) {
-            $this->brackets = [];
-            for ($next = null, $i = count($this->t) - 1; $i >= 0; --$i) {
-                $next = $this->t[$i][2] === ']' ? $i + 1 : $next;
-                $this->brackets[$i] = $next;
-            }
-        }
-        return $this->brackets[$k];
+        return $name === null ? null : [$name, $k + 1, $k === $first ? $this->any : $this->by($k - 2)];
     }
 
     /** @return ?array{int,string} the value sent at place $i */
@@ -537,21 +661,33 @@ final class Access
         } else {
             return null;
         }
-        while ($this->op($end, '::')) {
-            $end += 2;
-            while ($this->op($end, '.')) {
-                $end += 2;
+        $end = $this->cast($end);
+        return $end === null ? null : [$value, $end];
+    }
+
+    /** Where the casts end that begin at $k: `::numeric(10, 2)[]`, `::timestamp with time zone`. */
+    private function cast(int $k): ?int
+    {
+        while ($this->op($k, '::')) {
+            $k += 2;
+            while ($this->op($k, '.')) {
+                $k += 2;
             }
-            if ($this->op($end, '(') && ($end = $this->closed($end)) === null) {
+            $k += (int) $this->word($k, 'PRECISION', 'VARYING');
+            if ($this->op($k, '(') && ($k = $this->closed($k)) === null) {
                 return null;
             }
-            while ($this->op($end, '[')) {
-                if (($end = $this->bracket($end)) === null) {
+            if ($this->word($k, 'WITH', 'WITHOUT') && $this->word($k + 1, 'TIME')) {
+                $k += 3;
+            }
+            while ($this->op($k, '[')) {
+                $k += Sql::literal($this->t[$k + 1] ?? null) === null ? 1 : 2;
+                if (!$this->op($k++, ']')) {
                     return null;
                 }
             }
         }
-        return [$value, $end];
+        return $k;
     }
 
     /**
@@ -563,11 +699,12 @@ final class Access
      */
     private function conditions(int $from, int $to, int $depth, array &$out): bool
     {
-        if ($depth === self::MAX_DEPTH || $this->outside($from, $to, ['OR' => 1, 'XOR' => 1, '||' => 1]) !== null) {
+        if ($depth === self::MAX_DEPTH || $this->outside($from, $to, ['OR' => 1, 'XOR' => 1] + ($this->mysql ? ['||' => 1] : [])) !== null) {
             return false;
         }
         $whole = true;
-        foreach ($this->parts($from, $to, ['AND' => 1, '&&' => 1]) as [$a, $b]) {
+        // PostgreSQL joins texts and compares lists with `||` and `&&`.
+        foreach ($this->parts($from, $to, ['AND' => 1] + ($this->mysql ? ['&&' => 1] : [])) as [$a, $b]) {
             if ($this->op($a, '(') && $this->closed($a) === $b) {
                 $whole = $this->conditions($a + 1, $b - 1, $depth + 1, $out) && $whole;
             } elseif (count($out) <= self::MAX_COLUMNS && ($compared = $this->compared($a, $b)) !== null) {
@@ -589,8 +726,8 @@ final class Access
     /** @return ?array{string,list<array{int,string}>} */
     private function compared(int $a, int $b): ?array
     {
-        [$column, $k, $own] = $this->column($a) ?? ['', $b, false];
-        if (!$own || $k >= $b) {
+        [$column, $k, $of] = $this->column($a) ?? ['', $b, self::MADE];
+        if ($of !== self::MAIN || $k >= $b) {
             return null;
         }
         if ($this->op($k, '=')) {
@@ -639,27 +776,27 @@ final class Access
     {
         $out = [];
         foreach ($this->parts($from, $to, self::COMMA) as [$a, $b]) {
-            [$column, $k, $own] = $this->column($a) ?? ['', -1, false];
+            [$column, $k, $of] = $this->column($a) ?? ['', -1, self::MADE];
             // One without its table is the main one's, where a statement changes one only.
-            if ($this->op($k, '=') && ($own || !$this->op($a + 1, '.')) && ($value = $this->expression($k + 1, $b)) !== null) {
+            if ($this->op($k, '=') && ($of === self::MAIN || !$this->op($a + 1, '.')) && ($value = $this->expression($k + 1, $b)) !== null) {
                 $out[] = [$column, $value];
             }
         }
         return $out;
     }
 
-    /** The records an `INSERT` lists, and whether there are more than are kept. @return array{list<list<array{string,array}>>,bool} */
+    /** The first records that an `INSERT` lists, and how many it does. @return array{list<list<array{string,array}>>,int} */
     private function created(): array
     {
-        $k = $this->table['end'];
+        $k = $this->end;
         $n = count($this->t);
         $set = $this->outside($k, $n, ['SET' => 1, 'VALUES' => 1, 'VALUE' => 1, 'SELECT' => 1, 'ON' => 1]);
         if ($set !== null && $this->word($set, 'SET')) {
-            return [[$this->assigned($set + 1, $this->outside($set + 1, $n, ['ON' => 1, 'RETURNING' => 1, 'AS' => 1]) ?? $n)], false];
+            return [[$this->assigned($set + 1, $this->outside($set + 1, $n, ['ON' => 1, 'RETURNING' => 1, 'AS' => 1]) ?? $n)], 1];
         }
         $end = $this->op($k, '(') ? $this->closed($k) : null;
         if ($end === null) {
-            return [[], false];
+            return [[], 0];
         }
         $columns = [];
         foreach ($this->parts($k + 1, $end - 1, self::COMMA) as [$a, $b]) {
@@ -668,12 +805,13 @@ final class Access
         }
         $values = $this->outside($end, $n, ['VALUES' => 1, 'VALUE' => 1, 'SELECT' => 1]);
         if ($values === null || $this->word($values, 'SELECT')) {
-            return [[], false];
+            return [[], 0];
         }
         $out = [];
+        $listed = 0;
         for ($k = $values + 1; $this->op($k, '(') && ($end = $this->closed($k)) !== null; $k = $end + (int) $this->op($end, ',')) {
-            if (count($out) === self::MAX_RECORDS) {
-                return [$out, true];
+            if (++$listed > self::MAX_RECORDS) {
+                continue;
             }
             $given = [];
             foreach ($this->parts($k + 1, $end - 1, self::COMMA) as $i => [$a, $b]) {
@@ -684,29 +822,31 @@ final class Access
             }
             $out[] = $given;
         }
-        return [$out, false];
+        return [$out, $listed];
     }
 
     /**
      * The statement as deeds.
      *
-     * @return array{list<array{string,list<array{int,string}>}>,bool,list<array>,bool} what a record holds going by the condition,
+     * @return array{list<array{string,list<array{int,string}>}>,bool,list<array>,int,bool} what a record holds going by the condition,
      *     each comparison for itself; whether the condition says no more than these; per record it creates, or for all it changes, what
-     *     it gives; and whether more was in it than is kept
+     *     it gives; how many records it lists to be created; and whether more was in it than is kept
      */
     private function read(): array
     {
         $end = count($this->t);
-        $conditions = $listed = [];
+        $conditions = $gives = [];
         $whole = true;
+        $listed = 0;
         $more = false;
         if ($this->did === self::CREATED) {
-            [$listed, $more] = $this->created();
+            [$gives, $listed] = $this->created();
+            $more = $listed > self::MAX_RECORDS;
         } else {
             $k = $this->several ? null : $this->outside(1, $end, ['WHERE' => 1]);
-            $whole = $k !== null && $this->conditions($k + 1, $this->outside($k + 1, $end, self::ENDS) ?? $end, 0, $conditions);
+            $whole = $k !== null && $this->conditions($k + 1, $this->ends($k + 1, self::ENDS), 0, $conditions);
             if ($this->did === self::CHANGED && ($k = $this->outside(1, $end, ['SET' => 1])) !== null) {
-                $listed[] = $this->assigned($k + 1, $this->outside($k + 1, $end,
+                $gives[] = $this->assigned($k + 1, $this->outside($k + 1, $end,
                     ['WHERE' => 1, 'FROM' => 1, 'RETURNING' => 1, 'ORDER' => 1, 'LIMIT' => 1]) ?? $end);
             }
         }
@@ -724,7 +864,7 @@ final class Access
         }
         unset($values);
         $given = [];
-        foreach ($listed as $pairs) {
+        foreach ($gives as $pairs) {
             $more = $more || count($pairs) > self::MAX_COLUMNS;
             $record = [];
             foreach (array_slice($pairs, 0, self::MAX_COLUMNS) as [$column, $value]) {
@@ -732,114 +872,234 @@ final class Access
             }
             $given[] = $record;
         }
-        return [$conditions, $whole, $given, $more];
+        return [$conditions, $whole, $given, $listed, $more];
+    }
+
+    /** Whether no more is told of $column than that it holds something: its name is secret, or a rule redacts it in one of the tables. */
+    private function hides(string $column): bool
+    {
+        if (!array_key_exists($column, $this->said)) {
+            return $this->sensitive($column) || $this->anywhere($column);
+        }
+        return $this->said[$column] ??= $this->anywhere($column);
+    }
+
+    /** What it selects, or a change returns. @return list<array> */
+    private function gives(): array
+    {
+        $n = count($this->t);
+        if ($this->did === self::READ) {
+            $from = 1;
+            $to = $this->from(1, $n) ?? $n;
+            $to = $this->outside(1, $to, ['INTO' => 1]) ?? $to;
+            while ($from < $to) {
+                if ($this->word($from, 'DISTINCT')) {
+                    if ($this->word(++$from, 'ON')) {
+                        $from = $this->closed($from + 1) ?? $from;
+                    }
+                } elseif ($this->word($from, ...self::HOW)) {
+                    ++$from;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            $from = $this->outside(1, $n, ['RETURNING' => 1]);
+            if ($from === null) {
+                return [];
+            }
+            ++$from;
+            $to = $n;
+        }
+        return array_map(fn(array $part): array => $this->item(...$part), $this->parts($from, $to, self::COMMA));
+    }
+
+    private function item(int $a, int $b): array
+    {
+        if ($b > $a && $this->op($b - 1, '*') && ($b - $a === 1 || ($b - $a > 2 && $this->op($b - 2, '.')))) {
+            return [self::ALL, $b - $a === 1 ? $this->any : $this->by($b - 3)];
+        }
+        $named = $b > $a + 2 && $this->word($b - 2, 'AS');
+        // MySQL's `BINARY name` and PostgreSQL's `name ISNULL` have no name of their own.
+        $bare = $b > $a + 1 && Sql::identifier($this->t[$b - 1]) !== null && !$this->word($b - 1, 'ISNULL', 'NOTNULL') && !$this->word($b - 2, 'BINARY');
+        if ($this->word($a, 'CAST') && $this->op($a + 1, '(')) {
+            [$column, $k, $of] = $this->column($a + 2) ?? ['', null, 0];
+            $k = $k !== null && $this->word($k, 'AS') ? $this->closed($a + 1) : null;
+        } else {
+            [$column, $k, $of] = $this->column($a) ?? ['', null, 0];
+        }
+        $k = $k === null ? null : $this->cast($k);
+        if ($k !== null) {
+            $back = $k === $b ? $column : (($named && $k + 2 === $b) || ($bare && $k + 1 === $b) ? $this->label($b - 1) : null);
+            if ($back !== null) {
+                return [self::COLUMN, $back, $column, $of];
+            }
+        }
+        // `count(*) total`: what stands before a name ends a value, and is no type that something is cast to.
+        return [self::EXPRESSION, $named || ($bare && $this->valued($b - 2) && !$this->casts($a, $b)) ? $this->label($b - 1) : null];
+    }
+
+    /** The name given at $k, as it comes back: PostgreSQL cuts it. */
+    private function label(int $k): ?string
+    {
+        $token = $this->t[$k];
+        $text = Sql::word($token) ?? Sql::identifier($token) ?? Sql::literal($token);
+        return $text === null ? null : self::name($this->mysql ? $text : mb_strcut($text, 0, self::MAX_LABEL, 'UTF-8'));
+    }
+
+    /** Whether a value can end with the token at $k. */
+    private function valued(int $k): bool
+    {
+        $token = $this->t[$k];
+        return $this->word($k, ')', ']', '?', 'END', 'NULL', 'TRUE', 'FALSE') || Sql::literal($token) !== null || Sql::identifier($token) !== null;
+    }
+
+    /** Whether $a..$b ends with a cast. */
+    private function casts(int $a, int $b): bool
+    {
+        for ($k = $b - 1; $k >= $a && !$this->op($k, '::'); --$k);
+        return $k >= $a && $this->cast($k) === $b;
     }
 
     /**
-     * Whether no more is told of $column than that it holds something: its name is secret, a rule redacts it in one of the
-     * tables, or the statement made it, and names one of those.
+     * Of each name under which something came back the column that it is, null for what is no column for certain. By its place in the
+     * list, where the names fit; else a row has one of two columns with one name, the last.
+     *
+     * @return list<?array{string,bool,bool}> what it is called, whether it is hidden, and whether that is another name than its own
      */
-    private function hides(string $column): bool
+    private function back(): array
     {
-        if (isset($this->said[$column])) {
-            return isset($this->secret[$column]) || ($this->secret && isset($this->made[$column]));
+        $items = $this->items;
+        $n = count($this->labels);
+        $m = count($items);
+        $names = array_map(self::name(...), $this->labels);
+        for ($first = 0; $first < $m && $items[$first][0] !== self::ALL; ++$first);
+        for ($last = 0; $first < $m && $items[$m - 1 - $last][0] !== self::ALL; ++$last);
+        $placed = $first < $m ? $n >= $first + $last : $n === $first;
+        for ($i = 0; $placed && $i < $first + $last; ++$i) {
+            // Those before the first `*`, then those behind the last.
+            [$item, $name] = $i < $first ? [$items[$i], $names[$i]] : [$items[$m - 1 - $i + $first], $names[$n - 1 - $i + $first]];
+            $placed = $item[1] === null || $item[1] === $name;
         }
-        return $this->sensitive($column) || $this->anywhere($column);
-    }
-
-    /** Finds what it selects, in the queries inside it too. */
-    private function select(): void
-    {
-        $this->made = [];
-        $all = $bare = false;
-        // Per open parenthesis, where the item began that is being read; none outside a list of what to select.
-        $items = [null];
-        $last = 0;
-        $t = $this->t;
-        for ($k = 0, $n = count($t); $k <= $n; ++$k) {
-            $is = $t[$k][2] ?? '';
-            if ($items[$last] !== null && ($k === $n || $is === ',' || $is === ')'
-                || (isset(self::ENDS_ITEM[$is]) && ($t[$k - 1][2] ?? '') !== 'DISTINCT'))) {
-                $a = $items[$last];
-                $items[$last] = null;
-                if ($a < $k) {
-                    $this->item($a, $k, $all, $bare);
-                    if ($is === ',') {
-                        $items[$last] = $k + 1;
-                    }
-                }
+        // Of the columns of several tables those of the main one come first.
+        $star = null;
+        $stars = $made = 0;
+        // The last that has a name, and the last that can have any.
+        $byName = [];
+        $any = null;
+        for ($i = $placed ? $first : 0, $to = $placed ? $m - $last : $m; $i < $to; ++$i) {
+            [$is, $of] = $items[$i];
+            if ($is === self::ALL) {
+                $star ??= $of;
+                ++$stars;
+                $made += (int) ($of === self::MADE);
             }
-            if ($is === '(') {
-                $items[++$last] = null;
-            } elseif ($is === ')' && $last > 0) {
-                --$last;
-            } elseif ($is === 'SELECT' || $is === 'RETURNING') {
-                $items[$last] = $k + 1;
+            if ($is === self::ALL || $of === null) {
+                $any = $i;
+            } else {
+                $byName[$of] = $i;
             }
         }
-        $this->all = $all && !$bare;
-    }
-
-    /** What comes back of the item $a..$k of such a list. */
-    private function item(int $a, int $k, bool &$all, bool &$bare): void
-    {
-        $before = $this->t[$k - 2] ?? null;
-        $alias = $k >= $a + 2 && ($before[2] === ')' || $before[0] !== Sql::OP) ? $this->called($k - 1) : null;
-        $alias = $alias === null ? null : self::name($alias);
-        if ($alias === null && $this->op($k - 1, '*')) {
-            $all = true;
-            return;
+        if ($stars !== 1) {
+            $star = $made === 0 && ($star === self::MAIN || $star === self::ANY) ? self::ANY : self::MADE;
         }
-        $made = $alias !== null;
-        $names = [];
-        $secret = false;
-        for ($i = $a; $i < $k; ++$i) {
-            $name = $this->called($i);
-            if ($name === null) {
-                $made = $made || !$this->word($i, '.', 'DISTINCT', 'ALL');
-            } elseif (($name = self::name($name)) !== null) {
-                $names[] = $name;
-                $secret = $secret || isset($this->secret[$name]);
+        $met = $out = [];
+        foreach ($this->labels as $at => $label) {
+            $name = $names[$at];
+            if ($placed && $at < $first) {
+                $i = $at;
+            } elseif ($placed && $at >= $n - $last) {
+                $i = $m - $n + $at;
+            } else {
+                $i = isset($byName[$name]) ? max($byName[$name], $any ?? 0) : $any;
+            }
+            $out[] = null;
+            if ($i === null || $name === null || $items[$i][0] === self::EXPRESSION) {
+                continue;
+            }
+            if ($items[$i][0] === self::COLUMN) {
+                $out[$at] = $this->columnBack($label, $name, $items[$i][2], $items[$i][3]);
+            } elseif (preg_match('/^[0-9A-Za-z_$ \x80-\xff-]*+$/D', $label)) {
+                // An expression can come back under its text, which can hold a value.
+                $again = $star === self::ANY && isset($met[$name]);
+                $met[$name] = true;
+                $out[$at] = $again ? null : $this->columnBack($label, $name, $name, $star);
             }
         }
-        if (!$made) {
-            return;
-        }
-        $bare = $bare || $alias === null;
-        foreach ($alias === null ? $names : [$alias] as $name) {
-            $this->made[$name] = ($this->made[$name] ?? false) || $secret;
-        }
+        return $out;
     }
 
-    /** The rows that came back, as far as their columns are known, and whether there was more than is kept. @return array{list<array>,bool} */
-    private function rows(): array
+    /** @return ?array{string,bool,bool} */
+    private function columnBack(string $label, string $name, string $column, int|string $of): ?array
     {
-        if ($this->rows === '' || $this->several) {
+        $called = $of === self::MADE ? null : (is_string($of) ? self::name("{$of}_$column") : $column);
+        return $called === null ? null : [$called, $this->hides($column) || $this->hides($name) || $this->hides($called) || $this->sensitive($label),
+            $name !== $column];
+    }
+
+    /**
+     * The names of what came back that the statement gave to a hidden column, or can have given to one: those of what is no column for
+     * certain, where it names a hidden one.
+     *
+     * @param list<?array{string,bool,bool}> $back {@see self::back()}
+     * @return array<true>
+     */
+    private function masks(array $back): array
+    {
+        $any = null;
+        $out = [];
+        foreach ($this->labels as $at => $label) {
+            $name = self::name($label);
+            if ($name !== null && ($back[$at] === null ? $any ??= $this->namesHidden() : $back[$at][1] && $back[$at][2])) {
+                $out[$name] = true;
+            }
+        }
+        return $out;
+    }
+
+    /** Whether the statement names a hidden column. */
+    private function namesHidden(): bool
+    {
+        if (count($this->said) * count($this->tables) > self::MAX_NAMED) {
+            return true;
+        }
+        foreach ($this->said as $name => $_) {
+            if ($this->hides((string) $name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The rows that came back, as far as their columns are known by $back, and whether there was more than is kept.
+     *
+     * @param list<?array{string,bool,bool}> $back {@see self::back()}
+     * @return array{list<array>,bool}
+     */
+    private function rows(array $back): array
+    {
+        if ($this->several) {
             return [[], false];
         }
-        [$labels, $cells] = self::decoded($this->rows);
-        $width = max(1, count($labels));
-        $more = count($cells) > self::MAX_ROWS * $width;
+        $width = max(1, count($this->labels));
+        $more = count($this->cells) > self::MAX_ROWS * $width;
         $columns = [];
-        foreach ($labels as $at => $label) {
-            // An expression without a name can come back under its own text, which can hold a value. So a name counts that the
-            // statement has too, or, where it selects all there is, the schema. Of two columns of one name the first is the main table's.
-            $column = self::name($label);
-            if ($column === null || isset($columns[$column]) || !(isset($this->said[$column])
-                || ($this->all && preg_match('/^[0-9A-Za-z_$ \x80-\xff-]*+$/D', $label)))) {
+        foreach ($back as $at => $of) {
+            if ($of === null || isset($columns[$of[0]])) {
                 continue;
             }
             if (count($columns) === self::MAX_COLUMNS) {
                 $more = true;
                 break;
             }
-            $columns[$column] = [$at, ($column !== $label && $this->sensitive($label)) || $this->hides($column)];
+            $columns[$of[0]] = [$at, $of[1]];
         }
         $out = [];
-        for ($row = 0, $n = min(self::MAX_ROWS, intdiv(count($cells), $width)); $row < $n; ++$row) {
+        for ($row = 0, $n = min(self::MAX_ROWS, intdiv(count($this->cells), $width)); $row < $n; ++$row) {
             $record = [];
             foreach ($columns as $column => [$at, $hidden]) {
-                $record[$column] = self::unless(self::cell($cells[$row * $width + $at]) ?? self::NOTHING, $hidden);
+                $record[$column] = self::unless(self::cell($this->cells[$row * $width + $at]) ?? self::NOTHING, $hidden);
             }
             $out[] = $record;
         }
@@ -892,29 +1152,35 @@ final class Access
     }
 
     /**
-     * What the request knows by now of each record of a kind, going by those of $order, the newest last: what was read or given
-     * last counts.
+     * What the request knows by now of each record of a kind that it did not delete, going by those of $order, the newest last: what was
+     * read or given last counts.
      *
      * @param list<array{int,int}> $order places of a group and of a record in it
      * @return array<array>
      */
     private static function knownRecords(array $groups, array $order): array
     {
-        $all = [];
+        $all = $deleted = [];
         foreach (array_reverse($order) as [$g, $r]) {
             [$held, $given, , $told] = $groups[$g]['records'][$r];
-            if ($told !== null) {
-                $all[$told] ??= [];
-                self::fill($all[$told], $given);
-                self::fill($all[$told], $held);
+            // Of what came before it was deleted nothing counts.
+            if ($told === null || isset($deleted[$told])) {
+                continue;
             }
+            if ($groups[$g]['did'] === self::DELETED) {
+                $deleted[$told] = true;
+                continue;
+            }
+            $all[$told] ??= [];
+            self::fill($all[$told], $given);
+            self::fill($all[$told], $held);
         }
-        return $all;
+        return array_filter($all);
     }
 
     /**
-     * The records the statements read and changed, per deed and kind, whether anything was left out, and the names under which
-     * something came back that has a secret one.
+     * The records the statements read and changed, per deed and kind, whether anything was left out, and the names that a
+     * statement gave to a hidden column, or can have given to one.
      *
      * @param list<string> $statements
      * @return array{list<array{did:int,kind:string,count:int,records:list<array{array,array,bool,?string}>}>,bool,array<true>}
@@ -926,25 +1192,31 @@ final class Access
         $order = $last = [];
         $partial = count($statements) > self::MAX_STATEMENTS;
         foreach (array_slice($statements, 0, self::MAX_STATEMENTS) as $statement) {
-            $says = $this->statement($statement);
-            $partial = $partial || $says === null;
-            $did = $this->did;
-            // A statement that met no record did nothing.
-            if (!$says || ($this->count === 0 && $did !== self::READ)) {
+            if (!$this->statement($statement)) {
+                $partial = true;
+                foreach ($this->labels as $label) {
+                    if (($name = self::name($label)) !== null) {
+                        $masks[$name] = true;
+                    }
+                }
                 continue;
             }
-            $kind = $this->table['kind'];
-            $count = $this->count;
-            [$conditions, $whole, $given, $more] = $this->read();
-            [$of, $cut] = $this->rows();
+            $back = $this->back();
+            $masks += $this->masks($back);
+            [$did, $kind, $count] = [$this->did, $this->main[1], $this->count];
+            // One that says nothing of records, or met none.
+            if ($kind === null || ($count === 0 && $did !== self::READ)) {
+                continue;
+            }
+            [$conditions, $whole, $given, $listed, $more] = $this->read();
+            [$of, $cut] = $this->rows($back);
             $partial = $partial || $more || $cut || count($this->bound) > self::MAX_BOUND;
-            $masks += array_filter($this->made);
             // A count above PHP_INT_MAX is negative here.
             $alone = $count === 0 || $count === 1;
             $records = [];
             if ($did === self::CREATED) {
                 // Some of those it lists were there already (`ON CONFLICT DO NOTHING`), and nothing says which.
-                if ($count >= 0 && $count < count($given)) {
+                if ($count >= 0 && $count < $listed) {
                     $given = [];
                     $partial = true;
                 }
@@ -1066,38 +1338,33 @@ final class Access
     }
 
     /**
-     * The columns of the person that say who, or what sort of person, they are, then those that hold nothing, and whether there are
-     * more. One counts whose name is a plain one: the text of an expression can hold a value, and MySQL calls a value by itself.
+     * The columns of the person that say who, or what sort of person, they are, and those that hold nothing. One counts whose name is a
+     * plain one: the text of an expression can hold a value, and MySQL calls a value by itself.
      *
-     * @param array<true> $masks names under which this request read something secret
-     * @return array{array<array{int,string}>,bool}
+     * @return array<array{int,string}>
      */
-    private function person(#[\SensitiveParameter] string $who, array $masks): array
+    private function person(#[\SensitiveParameter] string $who): array
     {
         [$labels, $cells] = self::decoded($who);
-        $out = $empty = [];
-        $more = false;
+        $out = [];
         foreach ($labels as $at => $label) {
             $column = isset($cells[$at]) ? self::name($label) : null;
-            if ($column === null || isset($out[$column]) || isset($empty[$column]) || !(preg_match('/^[A-Za-z_][0-9A-Za-z_$-]*+$/D', $label)
+            if ($column === null || isset($out[$column]) || !(preg_match('/^[A-Za-z_][0-9A-Za-z_$-]*+$/D', $label)
                 || preg_match('/^[\p{Alphabetic}_][\p{Alphabetic}\p{N}_$-]*+$/Du', $label))) {
                 continue;
             }
             $value = self::cell($cells[$at]) ?? self::NOTHING;
-            if ($value[0] === self::OTHER || $value[1] === $label || isset($masks[$column]) || $this->sensitive($label)
-                || $this->redacted('who', $column)) {
-                continue;
-            }
-            if ($value[0] === self::EMPTY) {
-                count($empty) === self::MAX_WHO ? $more = true : $empty[$column] = $value;
-            } else {
-                count($out) === self::MAX_WHO ? $more = true : $out[$column] = $value;
+            if ($value[0] !== self::OTHER && $value[1] !== $label && !$this->sensitive($label) && !$this->redacted('who', $column)) {
+                $out[$column] = $value;
             }
         }
-        if (!$out) {
-            return [$out, $more];
-        }
-        return [array_slice($out + $empty, 0, self::MAX_WHO, true), $more || count($out) + count($empty) > self::MAX_WHO];
+        return $out;
+    }
+
+    /** Whether they say nothing of anybody. */
+    private static function nobody(array $who): bool
+    {
+        return !array_filter($who, static fn(array $value): bool => $value[0] !== self::EMPTY);
     }
 
     // What leaves
@@ -1124,14 +1391,24 @@ final class Access
             return '';
         }
         $this->sensitive = $this->redacted = [];
-        [$groups, $left, $masks] = $this->records($statements);
-        [$who, $more] = $this->person($who, $masks);
-        // Nothing of a request stays behind for the next.
-        $this->t = $this->bound = $this->names = $this->said = $this->made = $this->secret = [];
-        $this->rows = '';
-        if (!$who) {
+        $who = $this->person($who);
+        // Of nobody nothing counts, so then no statement is read.
+        if (self::nobody($who)) {
             return '';
         }
+        [$groups, $left, $masks] = $this->records($statements);
+        // Nothing of a request stays behind for the next.
+        $this->t = $this->bound = $this->names = $this->labels = $this->cells = $this->closed = $this->said = $this->items = [];
+        // Names that this request gave to something hidden say nothing of a person, but for the `id` by which the service itself knows them.
+        unset($masks['id']);
+        $who = array_diff_key($who, $masks);
+        if (self::nobody($who)) {
+            return '';
+        }
+        // Those that hold nothing come last.
+        uasort($who, static fn(array $a, array $b): int => ($a[0] === self::EMPTY) <=> ($b[0] === self::EMPTY));
+        $more = count($who) > self::MAX_WHO;
+        $who = array_slice($who, 0, self::MAX_WHO, true);
         $partial = $partial || $left || $more || count($claims) > self::MAX_CLAIMS;
         $out = '';
         foreach ($who as $name => $value) {

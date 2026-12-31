@@ -43,6 +43,14 @@ class Letter
     }
 }
 
+class Extra
+{
+    /** @var mixed */
+    public $id;
+    /** @var mixed */
+    public $extra;
+}
+
 /** @return mixed the value of an encoded Cell; its text, true, false or null */
 function cell(string $bytes)
 {
@@ -59,7 +67,8 @@ function access(string $bytes): ?array
     $rows = static function (string $rows): array {
         $rows = fields($rows);
         return array_map(static function (array $row) use ($rows): array {
-            return array_combine($rows[1], $row);
+            // Two columns of one name: each with its value.
+            return count(array_unique($rows[1])) === count($rows[1]) ? array_combine($rows[1], $row) : array_map(null, $rows[1], $row);
         }, array_chunk(array_map('cell', $rows[2]), count($rows[1])));
     };
     $access = fields($bytes);
@@ -312,7 +321,7 @@ $modes = [
     }, 3, $names],
     'fetchAll class type' => ["select 'Letter' as kind, id, state from letters order by id", static function (PDOStatement $s) {
         return $s->fetchAll(PDO::FETCH_CLASS | PDO::FETCH_CLASSTYPE);
-    }, 3, $names],
+    }, 3, ['id', 'state']],
     'fetchAll column' => [$all, static function (PDOStatement $s) { return $s->fetchAll(PDO::FETCH_COLUMN, 2); }, 0, []],
     'fetchAll func' => [$all, static function (PDOStatement $s) {
         return $s->fetchAll(PDO::FETCH_FUNC, static function ($id): array { return ['made' => $id]; });
@@ -329,22 +338,27 @@ $modes = [
     'two of a name' => ['select a.id, b.id from letters a join letters b on a.id = b.id order by a.id', static function (PDOStatement $s) {
         return $s->fetchAll(PDO::FETCH_ASSOC);
     }, 0, []],
+    // A property of the class is no column, and hides that two columns have one name.
+    'a property that is no column' => ['select id, state from letters where id in (1, 2, 3) order by id', static function (PDOStatement $s) {
+        return $s->fetchAll(PDO::FETCH_CLASS, Letter::class);
+    }, 3, ['id', 'state']],
     'columnCount' => [$all, static function (PDOStatement $s) { return [$s->columnCount(), $s->rowCount(), $s->queryString, $s->errorCode()]; }, 0, []],
 ];
 foreach ([PDO::FETCH_ASSOC, PDO::FETCH_BOTH, PDO::FETCH_OBJ, PDO::FETCH_NUM, PDO::FETCH_NAMED, PDO::FETCH_LAZY] as $mode) {
-    $named = !in_array($mode, [PDO::FETCH_NUM, PDO::FETCH_LAZY], true);
+    // With PostgreSQL, whose driver would ask the server for the names of what comes by position, and with the others.
+    $named = $mode === PDO::FETCH_NUM ? [0, 3] : ($mode === PDO::FETCH_LAZY ? 0 : 3);
     $modes["fetch $mode"] = [$all, static function (PDOStatement $s) use ($mode, $plain) {
         return [$plain($s->fetch($mode)), $plain($s->fetch($mode, PDO::FETCH_ORI_NEXT)), $plain($s->fetch($mode, PDO::FETCH_ORI_NEXT, 0)), $s->fetch($mode)];
-    }, $named ? 3 : 0, $names];
+    }, $named, $names];
     if ($mode !== PDO::FETCH_LAZY) {
-        $modes["fetchAll $mode"] = [$all, static function (PDOStatement $s) use ($mode) { return $s->fetchAll($mode); }, $named ? 3 : 0, $names];
+        $modes["fetchAll $mode"] = [$all, static function (PDOStatement $s) use ($mode) { return $s->fetchAll($mode); }, $named, $names];
     }
 }
 if (PHP_VERSION_ID >= 80100) {
     $modes['named arguments'] = [$all, static function (PDOStatement $s) {
         return [$s->fetch(...['cursorOffset' => 0, 'mode' => PDO::FETCH_ASSOC]), $s->fetchObject(...['class' => Letter::class,
             'constructorArgs' => ['x']]), $s->fetchAll(...['mode' => PDO::FETCH_NUM])];
-    }, 2, $names];
+    }, [2, 3], $names];
 }
 $modes['iteration'] = [$all, static function (PDOStatement $s) {
     $out = [];
@@ -367,6 +381,7 @@ foreach ($databases as $driver => $connect) {
         $fill($watched);
         check((new Client(new Config($agent->path)))->watch($watched), 'Not watched');
         foreach ($modes as $name => [$sql, $fetch, $rows, $columns]) {
+            $rows = is_array($rows) ? $rows[(int) ($driver !== 'pgsql')] : $rows;
             $want = $plain($run($alone, $sql, $fetch));
             $got = null;
             $access = $request(static function () use ($run, $watched, $sql, $fetch, $plain, &$got): void {
@@ -388,6 +403,51 @@ foreach ($databases as $driver => $connect) {
     $fill($pdo);
     (new Client(new Config($agent->path)))->watch($pdo);
     check((new Client())->watch($pdo), 'Watched twice');
+
+    // Rows in which two columns have one name are left out however they are fetched by name, and the statement counts.
+    $same = [[PDO::FETCH_ASSOC], [PDO::FETCH_NAMED], [PDO::FETCH_OBJ], [PDO::FETCH_CLASS, Letter::class], [PDO::FETCH_CLASS, stdClass::class],
+        [PDO::FETCH_GROUP | PDO::FETCH_ASSOC], [PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC], [PDO::FETCH_GROUP | PDO::FETCH_CLASS, Letter::class]];
+    foreach (['select a.id, b.id from letters a join letters b on a.id = b.id', 'select a.id, b.id, b.state from letters a, letters b where a.id = b.id',
+        'select a.id, b.id, b.doctor_id, b.state, b.id from letters a join letters b on a.id = b.id'] as $sql) {
+        $access = $request(static function () use ($pdo, $sql, $same): void {
+            foreach ($same as $mode) {
+                check(count($pdo->query($sql)->fetchAll(...$mode)) > 0, 'No rows');
+            }
+            foreach ([PDO::FETCH_ASSOC, PDO::FETCH_NAMED, PDO::FETCH_OBJ] as $mode) {
+                $pdo->query($sql)->fetch($mode);
+            }
+            $pdo->query($sql)->fetchObject();
+            $pdo->query($sql)->fetchObject(Letter::class);
+            $statement = $pdo->query($sql);
+            $statement->setFetchMode(PDO::FETCH_INTO, new Letter());
+            $statement->fetch();
+            foreach ($pdo->query($sql, PDO::FETCH_ASSOC) as $row) {
+            }
+        });
+        check(count($access['statements']) === count($same) + 7 && array_sum(array_column($access['statements'], 'count')) >= 3 * count($same)
+            && !array_filter(array_column($access['statements'], 'rows')) && $access['partial'], "$driver: two columns of one name: " . json_encode($access));
+    }
+    // By position they are all there, where the driver has the names without asking the server for more.
+    $access = $request(static function () use ($pdo): void {
+        $sql = 'select a.id, b.id, b.state from letters a join letters b on a.id = b.id + 1 order by a.id';
+        $pdo->query($sql)->fetchAll(PDO::FETCH_NUM);
+        $pdo->query($sql)->fetchAll(PDO::FETCH_BOTH);
+        $pdo->query($sql)->fetch(PDO::FETCH_NUM);
+        $statement = $pdo->query('select id, state from letters where id < 3 order by id');
+        $statement->fetch(PDO::FETCH_NUM);
+        $statement->fetch(PDO::FETCH_ASSOC);
+        $statement = $pdo->query('select id, state from letters where id < 3 order by id');
+        $statement->fetch(PDO::FETCH_OBJ);
+        $statement->fetch(PDO::FETCH_NUM);
+    });
+    $pairs = [[['id', '2'], ['id', '1'], ['state', 'draft']], [['id', '3'], ['id', '2'], ['state', 'signed']]];
+    $two = [['id' => '1', 'state' => 'draft'], ['id' => '2', 'state' => 'signed']];
+    check(array_column($access['statements'], 'rows') === ($driver === 'pgsql' ? [[], [], [], [], [$two[0]]] : [$pairs, $pairs, [$pairs[0]], $two, $two]),
+        "$driver: by position: " . json_encode($access));
+    $access = $request(static function () use ($pdo): void {
+        @$pdo->query('select * from letters a join (select id, 1 as n from letters) b on a.id = b.id')->fetchAll(PDO::FETCH_CLASS, Extra::class);
+    });
+    check($access['statements'][0]['rows'] === [] && $access['statements'][0]['count'] === 3, "$driver: a property that is no column");
 
     // Values, as they are when the statement runs.
     $access = $request(static function () use ($pdo): void {
@@ -549,6 +609,19 @@ if (isset($databases['mysql']) && extension_loaded('mysqli')) {
         }
         $db->query('update letters set state = "signed" where id = 2');
     });
+    $twice = $request(static function () use ($db): void {
+        $sql = 'select a.id, b.id from letters a join letters b on a.id = b.id';
+        $db->query($sql)->fetch_all();
+        $db->query($sql)->fetch_object(Letter::class);
+        $db->real_query($sql);
+        $db->store_result();
+        $statement = $db->prepare($sql);
+        $statement->execute();
+        $statement->get_result();
+    });
+    check(array_column($twice['statements'], 'count') === [2, 2, 2, 2] && !$twice['partial']
+        && array_column($twice['statements'], 'rows') === array_fill(0, 4, [[['id', '1'], ['id', '1']], [['id', '2'], ['id', '2']]]),
+        'mysqli: two columns of one name: ' . json_encode($twice));
     check(array_map(static function (array $s): array {
         return [$s['bound'], $s['count'], $s['rows']];
     }, $access['statements']) === [[[], 2, $rows], [[], 0, []], [[], 2, $rows], [[], 0, []], [['1', 'none'], 2, $rows],

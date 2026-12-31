@@ -140,8 +140,10 @@ class Mysqli extends \mysqli
     public static function rows(Access $access, int $at, \mysqli_result $result): void
     {
         if ($result->num_rows > 0) {
-            for ($more = true; $more && ($row = $result->fetch_assoc());) {
-                $more = $access->row($at, $row, $result->field_count);
+            // By position: two columns can have one name.
+            $names = \array_column($result->fetch_fields(), 'name');
+            for ($more = true; $more && ($row = $result->fetch_row());) {
+                $more = $access->values($at, $row, $names);
             }
             $result->data_seek(0);
         }

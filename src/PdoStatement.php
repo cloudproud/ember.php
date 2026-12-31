@@ -25,6 +25,8 @@ class PdoStatement extends \PDOStatement
     private $emberFetched = 0;
     /** @var bool a further row is still of interest, not only their count */
     private $emberRows = false;
+    /** @var string[]|null|false names of the columns by position, false when the driver would ask the server for them, null before they are needed */
+    private $emberNames;
     /** @var bool the rows are counted as they are fetched: the driver did not say how many there are */
     private $emberCount = false;
 
@@ -146,7 +148,7 @@ class PdoStatement extends \PDOStatement
             $at = $access->statement($this->queryString, $this->emberMysql, $bound, $count);
             if ($at !== null && $rows) {
                 [$this->emberAccess, $this->emberAt, $this->emberFetched] = [$access, $at, 0];
-                [$this->emberRows, $this->emberCount] = [true, $count < 1];
+                [$this->emberRows, $this->emberCount, $this->emberNames] = [true, $count < 1, null];
             }
         } catch (\Throwable $e) {
         }
@@ -157,7 +159,7 @@ class PdoStatement extends \PDOStatement
         try {
             ++$this->emberFetched;
             if ($this->emberRows) {
-                $this->emberRows = $this->emberAccess->row($this->emberAt, $row, $this->columnCount());
+                $this->emberRows = $this->emberGive($row, $this->columnCount());
             }
             if ($this->emberCount) {
                 $this->emberAccess->count($this->emberAt, $this->emberFetched);
@@ -167,6 +169,39 @@ class PdoStatement extends \PDOStatement
         } catch (\Throwable $e) {
             $this->emberAccess = null;
         }
+    }
+
+    /** @return bool whether another row would count */
+    private function emberGive($row, int $columns, bool $taken = false): bool
+    {
+        // By position a row has every column, with FETCH_BOTH beside its names, of which two can be the same.
+        if (!$taken && \is_array($row) && \array_key_exists(0, $row) && \count($row) < 2 * $columns) {
+            $values = [];
+            for ($i = 0; $i < $columns && \array_key_exists($i, $row); ++$i) {
+                $values[] = $row[$i];
+            }
+            if ($i === $columns && ($names = $this->emberNames($columns))) {
+                return $this->emberAccess->values($this->emberAt, $values, $names);
+            }
+        }
+        return $this->emberAccess->row($this->emberAt, $row, $columns, $taken);
+    }
+
+    /** @return string[]|false */
+    private function emberNames(int $columns)
+    {
+        if ($this->emberNames === null) {
+            $this->emberNames = false;
+            // PostgreSQL's driver asks the server for the names of the tables with them.
+            if ($this->emberMysql || !$this->emberCounts) {
+                $names = [];
+                for ($i = 0; $i < $columns; ++$i) {
+                    $names[] = (string) ($this->getColumnMeta($i)['name'] ?? '');
+                }
+                $this->emberNames = $names;
+            }
+        }
+        return $this->emberNames;
     }
 
     private function emberAll(array $rows, $mode): void
@@ -185,7 +220,7 @@ class PdoStatement extends \PDOStatement
                     if (!$this->emberRows) {
                         break;
                     }
-                    $this->emberRows = $this->emberAccess->row($this->emberAt, $row, $columns);
+                    $this->emberRows = $this->emberGive($row, $columns, $taken);
                 }
             }
             if ($this->emberCount) {

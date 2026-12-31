@@ -74,12 +74,15 @@ final class Access
 
     /** @var array<string,bool> whether a name is secret */
     private static $secret = [];
+    /** @var array<string,string[]> {@see self::properties()} */
+    private static $properties = [];
 
     /** @var array<string,bool> names of tables whose statements are left out, lowercase */
     private $skipped = [];
     /** @var array|null */
     private $person;
-    /** @var array<array{string,bool,array,int,array<array>}> text, dialect, bound values, count and rows */
+    /** @var array<array{string,bool,array,int,array<array>,string[]|null}> text, dialect, bound values, count, rows, and the names of the columns
+     *     when the rows have them by position */
     private $statements = [];
     /** @var array<int,true> which of them are writes */
     private $writes = [];
@@ -165,7 +168,7 @@ final class Access
             }
             $values[\is_string($name) ? \ltrim($name, ':') : $name] = self::light($value) ? $value : self::SOMETHING;
         }
-        $this->statements[] = [$sql, $mysql, $values, \max(0, $count), []];
+        $this->statements[] = [$sql, $mysql, $values, \max(0, $count), [], null];
         if ($write) {
             $this->writes[$at] = true;
         }
@@ -185,18 +188,25 @@ final class Access
      *
      * @param int $columns how many the statement has. Of two with the same name only one is in the row, and nothing says of
      *     which table, so then the rows are left out. 0 when unknown.
+     * @param bool $taken the row lacks the first column of the statement: PDO made it a key or a class, and does not count it in $columns
      * @return bool whether another row would count
      */
-    public function row(int $at, $row, int $columns = 0): bool
+    public function row(int $at, $row, int $columns = 0, bool $taken = false): bool
     {
         if (!isset($this->statements[$at]) || \count($this->statements[$at][4]) >= self::ROWS) {
             return false;
         }
+        $own = [];
         if (\is_object($row)) {
+            $own = $row instanceof \stdClass || $row instanceof \PDORow ? [] : self::properties(\get_class($row));
             // Not get_object_vars(), which runs property hooks.
             $row = $row instanceof \PDORow ? [] : (array) $row;
         } elseif (!\is_array($row)) {
             $row = [];
+        }
+        if (($own || $taken) && !self::certain($this->statements[$at][0], $row, $own, $taken)) {
+            $this->partial = true;
+            return false;
         }
         $names = 0;
         foreach ($row as $name => $value) {
@@ -211,8 +221,96 @@ final class Access
             $this->partial = $this->partial || $names > 0;
             return false;
         }
+        $columns = $this->statements[$at][5];
+        if ($columns !== null) {
+            // Those before it came by position.
+            if (\count(\array_unique($columns)) !== \count($columns)) {
+                return true;
+            }
+            $values = [];
+            foreach ($columns as $name) {
+                $values[] = $row[$name] ?? null;
+            }
+            $row = $values;
+        }
         $this->statements[$at][4][] = $row;
         return \count($this->statements[$at][4]) < self::ROWS;
+    }
+
+    /**
+     * A row by position, which has every column also when two have one name.
+     *
+     * @param string[] $names of the columns
+     * @return bool whether another row would count
+     */
+    public function values(int $at, array $row, array $names): bool
+    {
+        if (!isset($this->statements[$at]) || \count($this->statements[$at][4]) >= self::ROWS) {
+            return false;
+        }
+        if ($this->statements[$at][4] && $this->statements[$at][5] === null) {
+            return $this->row($at, \array_combine($names, $row)); // those before it came by name, so no two are the same
+        }
+        foreach ($row as $i => $value) {
+            if (!self::light($value)) {
+                $row[$i] = self::SOMETHING;
+            }
+        }
+        $this->statements[$at][4][] = $row;
+        $this->statements[$at][5] = $names;
+        return \count($this->statements[$at][4]) < self::ROWS;
+    }
+
+    /**
+     * Whether a row that is not all that the database gave can be counted on: it has the properties $own of the service's class too, or
+     * lacks the first column. A property that is no column is taken out of it. False where one can hide that two columns have one name.
+     *
+     * @param string[] $own
+     */
+    private static function certain(string $sql, array &$row, array $own, bool $taken): bool
+    {
+        $all = \strpos($sql, '*') !== false;
+        // Of one table no two columns have the same name.
+        $several = \stripos($sql, 'join') !== false || (\preg_match('/\bfrom\b[^,]*+/i', $sql, $m, \PREG_OFFSET_CAPTURE)
+            && isset($sql[$m[0][1] + \strlen($m[0][0])]) && !\preg_match('/\b(?:where|group|order|limit)\b/i', $m[0][0]));
+        foreach ($own as $name) {
+            if (\stripos($sql, $name) === false) {
+                if ($all && $several) {
+                    return false;
+                }
+                if (!$all) {
+                    unset($row[$name]);
+                }
+            }
+        }
+        if (!$taken) {
+            return true;
+        }
+        // The name of the first column, where the statement says it.
+        $first = \substr($sql, 0, \strcspn($sql, ','));
+        if (\strpos($first, '(') !== false || !\preg_match('/[\s.`"\[]([A-Za-z_\x80-\xff][0-9A-Za-z_$\x80-\xff]*+)[`"\]]?\s*+$/D', $first, $m)) {
+            return !$several;
+        }
+        foreach ($row as $name => $_) {
+            if (\strcasecmp((string) $name, $m[1]) === 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return string[] the names of the properties that a class of the service gives every row */
+    private static function properties(string $class): array
+    {
+        if (!isset(self::$properties[$class])) {
+            self::$properties[$class] = [];
+            foreach ((new \ReflectionClass($class))->getProperties(\ReflectionProperty::IS_PUBLIC) as $property) {
+                if (!$property->isStatic()) {
+                    self::$properties[$class][] = $property->getName();
+                }
+            }
+        }
+        return self::$properties[$class];
     }
 
     /** Whether to keep the value until the request ends: no stream, object or long text. */
@@ -285,7 +383,7 @@ final class Access
             : \preg_replace(self::LONG, '$3' . self::SOMETHING . '$4', $sql)) ?? $sql;
     }
 
-    private static function encoded(string $sql, bool $mysql, array $bound, int $count, array $rows): string
+    private static function encoded(string $sql, bool $mysql, array $bound, int $count, array $rows, ?array $labels): string
     {
         $out = Pb::str(1, $sql) . Pb::uint(2, (int) $mysql);
         $names = $cells = '';
@@ -303,11 +401,17 @@ final class Access
         }
         $columns = '';
         $secret = [];
-        foreach ($rows[0] as $name => $value) {
-            if (\is_string($name) && $name !== '' && $name[0] !== "\0") {
-                $columns .= Pb::bytes(1, Pb::utf8($name));
-                $secret[$name] = self::secret($name);
+        if ($labels === null) {
+            foreach ($rows[0] as $name => $value) {
+                if (\is_string($name) && $name !== '' && $name[0] !== "\0") {
+                    $columns .= Pb::bytes(1, Pb::utf8($name));
+                    $secret[$name] = self::secret($name);
+                }
             }
+        }
+        foreach ($labels ?? [] as $i => $name) {
+            $columns .= Pb::bytes(1, Pb::utf8($name));
+            $secret[$i] = self::secret($name);
         }
         $cells = '';
         foreach ($rows as $row) {

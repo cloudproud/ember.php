@@ -216,17 +216,27 @@ final class Redaction
         return [$matched, $secret || Otlp::secret($name)];
     }
 
-    /** Whether a rule redacts what was read or changed at $path, `access.KIND.COLUMN`, or something around it. */
-    public function hides(string $path): bool
+    /**
+     * Whether a rule redacts what records of $table hold in $column, `access.TABLE.COLUMN` (docs/contract.md, "Access"). As with
+     * nested fields, a rule about what is around it holds unless a later one names it.
+     */
+    public function hides(string $table, string $column): bool
     {
         if (!$this->rules) {
             return false;
         }
+        $path = "access.$table.$column";
         $around = self::NONE;
         for ($end = 0; ($end = strpos($path, '.', $end)) !== false; ++$end) {
             $around = $this->judge(substr($path, 0, $end), '', $around);
         }
         return $this->redacts($this->judge($path, '', $around), false);
+    }
+
+    /** What is hashed of a value that says who somebody is or which record it was: with an identity key only the operator can tell. */
+    public function told(#[\SensitiveParameter] string $value): string
+    {
+        return $this->identity ? hash_hmac('sha256', "access:$value", $this->identity->getValue()) : $value;
     }
 
     /** @param array{int,bool} $verdict */

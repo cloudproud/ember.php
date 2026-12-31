@@ -10,6 +10,7 @@ use Ember\Pure\Producer;
 use Ember\Pure\Redaction;
 
 require __DIR__ . '/support.php';
+require __DIR__ . '/pure-statements.php';
 if (isset($argv[2])) {
     require $argv[2];
 }
@@ -17,31 +18,6 @@ if (isset($argv[2])) {
 const DID = ['DID_READ' => 1, 'DID_CREATED' => 2, 'DID_CHANGED' => 3, 'DID_DELETED' => 4];
 const FORM = ['FORM_EMPTY' => 1, 'FORM_FALSE' => 2, 'FORM_TRUE' => 3, 'FORM_WORD' => 4, 'FORM_NUMBER' => 5, 'FORM_KEY' => 6,
     'FORM_SOMETHING' => 7];
-
-/** A protojson Access, encoded. */
-function access(array $access): string
-{
-    $cell = static fn(array $c): string => match (true) {
-        isset($c['truth']) => "\x08" . chr((int) $c['truth']),
-        isset($c['number']) => "\x10" . Pb::varint(((int) $c['number'] << 1) ^ ((int) $c['number'] >> 63)),
-        isset($c['text']) => Pb::bytes(3, $c['text']),
-        default => '',
-    };
-    $rows = static fn(int $tag, ?array $rows): string => $rows === null ? '' : Pb::bytes($tag,
-        implode('', array_map(static fn(string $name): string => Pb::bytes(1, $name), $rows['columns'] ?? []))
-        . implode('', array_map(static fn(array $c): string => Pb::bytes(2, $cell($c)), $rows['cells'] ?? [])));
-    $out = $rows(1, $access['who'] ?? null);
-    foreach ($access['statements'] ?? [] as $s) {
-        $out .= Pb::bytes(2, Pb::str(1, $s['text'] ?? '') . Pb::uint(2, (int) ($s['mysql'] ?? false))
-            . implode('', array_map(static fn(array $c): string => Pb::bytes(3, $cell($c)), $s['bound'] ?? []))
-            . implode('', array_map(static fn(string $name): string => Pb::bytes(4, $name), $s['names'] ?? []))
-            . Pb::uint(5, (int) ($s['count'] ?? 0)) . $rows(6, $s['rows'] ?? null));
-    }
-    foreach ($access['claims'] ?? [] as $c) {
-        $out .= Pb::bytes(3, Pb::str(1, $c['name'] ?? '') . Pb::uint(2, (int) ($c['allowed'] ?? false)) . Pb::str(3, $c['kind'] ?? ''));
-    }
-    return $out . Pb::uint(4, (int) ($access['partial'] ?? false));
-}
 
 /** An encoded ObservedAccess as protojson has it, without what holds its default. */
 function observed(string $bytes): array
@@ -59,21 +35,19 @@ function observed(string $bytes): array
     return array_filter([
         'who' => array_map(static function (string $t) use ($form, $hash): array {
             $t = fields($t);
-            return ['name' => $t[1][0], 'form' => $form[$t[2][0]], 'hash' => $hash($t[3][0])];
+            return array_filter(['name' => $t[1][0], 'form' => $form[$t[2][0]], 'hash' => isset($t[3]) ? $hash($t[3][0]) : null]);
         }, $f[1] ?? []),
         'touched' => array_map(static function (string $t) use ($form, $hash, $numbers): array {
             $t = fields($t);
             return array_filter([
                 'did' => array_flip(DID)[$t[1][0]], 'kind' => $t[2][0], 'count' => sprintf('%u', $t[3][0] ?? 0), 'columns' => $t[4] ?? [],
                 'given' => $t[5][0] ?? 0,
-                'values' => array_map(static function (string $v) use ($form, $hash, $numbers): array {
-                    $v = fields($v);
-                    return array_filter(['form' => $form[$v[1][0]], 'hash' => isset($v[2]) ? $hash($v[2][0]) : null,
-                        'same' => $numbers($v[3][0] ?? '')]);
-                }, $t[6] ?? []),
-                'cells' => $numbers($t[7][0] ?? ''), 'records' => array_map($hash, str_split($t[8][0] ?? '', 8) ?: []),
-                'alone' => array_map(static fn(int $n): bool => $n === 1, $numbers($t[9][0] ?? '')),
-            ], static fn($v): bool => $v && $v !== '0' && $v !== ['0' => '']);
+                'forms' => array_map(static fn(int $f): string => $form[$f], $numbers($t[6][0] ?? '')),
+                'hashes' => array_map(static fn(int $n): string => sprintf('%u', $n), $numbers($t[7][0] ?? '')),
+                'same' => $numbers($t[8][0] ?? ''), 'cells' => $numbers($t[9][0] ?? ''),
+                'records' => array_map($hash, isset($t[10]) ? str_split($t[10][0], 8) : []),
+                'alone' => array_map(static fn(int $n): bool => $n === 1, $numbers($t[11][0] ?? '')),
+            ], static fn($v): bool => $v && $v !== '0');
         }, $f[2] ?? []),
         'claims' => array_map(static function (string $c): array {
             $c = fields($c);
@@ -108,18 +82,11 @@ $event = Pb::str(1, 'e') . Pb::uint(2, 1) . Pb::str(6, 'http') . $part('path', [
 
 $dropped = 0;
 foreach ($vectors['vectors'] as $case) {
-    $redaction = new Redaction($case['rules'] ?? '');
-    $access = access($case['access']);
+    $redaction = new Redaction($case['rules'] ?? '', $case['identity_key'] ?? '');
+    $access = encoded($case['access']);
     $bytes = (new Access(new Hashes($key), $redaction))->observe(24, $access);
     $got = $bytes === '' ? null : observed(fields($bytes)[24][0]);
     $want = $case['observed'];
-    if ($want !== null) {
-        foreach ($want['touched'] ?? [] as $i => $touched) {
-            foreach ($touched['values'] ?? [] as $j => $value) {
-                $want['touched'][$i]['values'][$j] = array_filter($value);
-            }
-        }
-    }
     check(($got === null ? null : sorted($got)) === ($want === null ? null : sorted($want)),
         "{$case['name']}: got " . json_encode($got) . ', want ' . json_encode($want));
 
@@ -149,7 +116,7 @@ $same = static function (string $name, array $access, string $rules = '') use ($
     }
     foreach ($access['statements'] ?? [] as $s) {
         $bound = array_map($value, $s['bound'] ?? []);
-        $at = $sdk->statement($s['text'] ?? '', $s['mysql'] ?? false, isset($s['names']) ? array_combine($s['names'], $bound) : $bound,
+        $at = $sdk->statement($s['text'] ?? '', $s['mysql'] ?? false, !empty($s['names']) ? array_combine($s['names'], $bound) : $bound,
             (int) ($s['count'] ?? 0));
         foreach ($at === null ? [] : $rows($s['rows'] ?? null) as $row) {
             $sdk->row($at, $row);
@@ -157,7 +124,7 @@ $same = static function (string $name, array $access, string $rules = '') use ($
     }
     $observe = static fn(string $bytes): string => (new Access(new Hashes($key), new Redaction($rules)))->observe(24, $bytes);
     $got = $observe($sdk->encode());
-    check($got === $observe(access($access)), "$name: another observation of what the SDK sends");
+    check($got === $observe(encoded($access)), "$name: another observation of what the SDK sends");
     ++$sent;
 };
 foreach ($vectors['vectors'] as $case) {
@@ -183,6 +150,24 @@ foreach ($texts as $text) {
                     'cells' => [['text' => '5'], ['text' => '12.50'], ['text' => '2026-12-31'], ['text' => 'draft'], ['text' => 'Jansen'], ['text' => '7']]]]]]);
         }
     }
+}
+// Requests that nobody wrote, as far as PHP can hold them and the SDK does not leave something out itself.
+$statements = new Statements(1);
+for ($n = 0; $n < 500; ++$n) {
+    $access = ['partial' => false] + $statements->access();
+    foreach ($access['statements'] as $i => $s) {
+        $columns = $s['rows']['columns'] ?? [];
+        $text = ltrim($s['text'], "( \n");
+        if (count($columns) !== count(array_unique($columns)) || array_filter($columns, static fn(string $c): bool => $c === '' || is_numeric($c))
+            || count($s['names']) !== count(array_unique($s['names'])) || !preg_match('~^(?:(?:select|insert|update|delete|replace)\b|/\*)~i', $text)) {
+            unset($access['statements'][$i]);
+        } elseif ($columns) {
+            $access['statements'][$i]['rows']['cells'] = array_slice($s['rows']['cells'], 0, 12 * count($columns));
+        } else {
+            unset($access['statements'][$i]['rows']); // values without a column
+        }
+    }
+    $same(json_encode($access, JSON_THROW_ON_ERROR), $access, ['', 'access.*.state, access.who.role'][$n % 2]);
 }
 echo "Verified $sent observations of what the SDK sends\n";
 

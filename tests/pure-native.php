@@ -12,6 +12,7 @@ use Ember\Pure\Queue;
 use Ember\Pure\Worker;
 
 require __DIR__ . '/support.php';
+require __DIR__ . '/pure-statements.php';
 if (isset($argv[2])) {
     require $argv[2];
 }
@@ -100,13 +101,13 @@ $edge = new Edge();
 $queue = sys_get_temp_dir() . '/ember-parity-' . bin2hex(random_bytes(8));
 mkdir($queue, 0700);
 $found = [];
-/** What arrived at the edge for each case: the observation and the evidence. */
-$arrived = static function (string $by) use ($edge, $cases): array {
-    $evidence = $edge->evidence(count($cases));
-    check(count($evidence) === count($cases), "$by sent " . count($evidence) . ' items');
+/** What arrived at the edge for each of $count cases: the observation and the evidence. */
+$arrived = static function (string $by, int $count) use ($edge): array {
+    $evidence = $edge->evidence($count);
+    check(count($evidence) === $count, "$by sent " . count($evidence) . ' items');
     $out = [];
     foreach ($evidence as $i => $sealed) {
-        preg_match('/\[([a-z ]+)]/', $sealed, $name);
+        preg_match('/\[([A-Za-z0-9 ]+)]/', $sealed, $name);
         $sealed = fields($sealed);
         if (isset($sealed[21])) {
             $sealed[21] = pairs($sealed[21]); // an empty key may be encoded or left out
@@ -123,13 +124,13 @@ try {
         foreach ($cases as $name => $submission) {
             check($native->push($submission), "$name: the native library refused it");
         }
-        $wanted = $arrived('The native library');
+        $wanted = $arrived('The native library', count($cases));
         check(isset($wanted['who did what']['observed'][24]) && !isset($wanted['who did what']['sealed'][23]), 'Access of the native library');
         foreach ($cases as $name => $submission) {
             check(Queue::push($queue, $submission, str_repeat('ab', 16)), "$name: queue");
         }
         check($worker->runOnce()['reason'] === 'ok', 'The worker did not deliver');
-        foreach ($arrived('The worker') as $name => $got) {
+        foreach ($arrived('The worker', count($cases)) as $name => $got) {
             // The queue stamps spans with their request, which the native library learns from signals.
             unset($got['observed'][19]);
             foreach ($got as $what => $fields) {
@@ -140,8 +141,40 @@ try {
             $found[$rules][$name] = array_column(pairs($got['observed'][22] ?? $got['observed'][29] ?? []), 0);
         }
     }
+
+    // What both read in statements that nobody wrote, with rules and an identity key too.
+    file_put_contents("$queue-identity", str_repeat('k', 32));
+    chmod("$queue-identity", 0600);
+    $made = $observed = 0;
+    foreach ([['', ''], ['access.*.diagnosis, access.who.role, access.*.*_id', ''], ['', "$queue-identity"],
+        ['access.letters, !access.letters.id, access.who.*, !access.who.id', "$queue-identity"]] as $run => [$rules, $identity]) {
+        $native = new NativeSender(new Config(keyFile: $edge->keyFile, node: 'shop', nativeLibrary: $argv[1], redact: $rules, identityKeyFile: $identity));
+        $worker = new Worker($queue, $edge->keyFile, 'shop', redact: $rules, identityKeyFile: $identity);
+        $statements = new Statements($run);
+        for ($batch = 0; $batch < 3; ++$batch) {
+            $requests = $accesses = [];
+            for ($i = 0; $i < 50; ++$i) {
+                $accesses["$i"] = $statements->access();
+                $made += count($accesses["$i"]['statements']);
+                $requests["$i"] = $event("$i", Pb::bytes(23, encoded($accesses["$i"])));
+                check($native->push($requests["$i"]), 'The native library refused what was made');
+            }
+            $wanted = $arrived('The native library', 50);
+            foreach ($requests as $request) {
+                check(Queue::push($queue, $request, str_repeat('ab', 16)), 'The queue refused what was made');
+            }
+            check($worker->runOnce()['reason'] === 'ok', 'The worker did not deliver what was made');
+            foreach ($arrived('The worker', 50) as $name => $got) {
+                $observed += count(fields($wanted[$name]['observed'][24][0] ?? '')[2] ?? []);
+                check(($got['observed'][24] ?? null) === ($wanted[$name]['observed'][24] ?? null),
+                    "Another observation under '$rules' of " . json_encode($accesses[$name], JSON_UNESCAPED_UNICODE));
+                check(!isset($got['sealed'][23]) && !isset($wanted[$name]['sealed'][23]), 'Access was sealed');
+            }
+        }
+    }
+    check($observed > $made / 2, "Only $observed observations of $made statements");
 } finally {
-    array_map('unlink', glob("$queue/*"));
+    array_map('unlink', [...glob("$queue/*"), ...glob("$queue-identity")]);
     rmdir($queue);
 }
 [$all, $none, $some] = array_values($found);
@@ -149,4 +182,4 @@ check($all['the service names it'] === ['7', 'app.version', 'http.user_agent', '
     'tls.ja4'] && $all['a client span'] === [], 'The pairs that count');
 check($none['the service names it'] === [] && $none['a server span'] === ['http.user_agent']
     && $some['the service names it'] === ['app.version'], 'Rules leave pairs out');
-echo 'Verified ', count($cases), " observations against the native library, also with redaction, on PHP ", PHP_VERSION, "\n";
+echo 'Verified ', count($cases), " observations against the native library, also with redaction, and those of $made made statements, on PHP ", PHP_VERSION, "\n";

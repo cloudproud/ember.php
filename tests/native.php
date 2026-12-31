@@ -59,10 +59,8 @@ try {
     check($event !== null && !isset(fields($event)[23]), 'The evidence holds what the database answered');
     $access = fields(fields($edge->observed[0])[24][0] ?? '');
     $touched = fields($access[2][0] ?? '');
-    $forms = array_map(static function (string $value): int {
-        return fields($value)[1][0];
-    }, $touched[6] ?? []);
-    $cells = array_map('ord', str_split($touched[7][0] ?? '')); // places in the forms, from 1
+    $forms = array_map('ord', str_split($touched[6][0] ?? ''));
+    $cells = array_map('ord', str_split($touched[9][0] ?? '')); // places in the forms, from 1
     $got = [];
     foreach ($touched[4] ?? [] as $i => $column) {
         $got[$column] = $forms[$cells[$i] - 1] ?? 0;

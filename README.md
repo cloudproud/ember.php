@@ -183,7 +183,8 @@ ember.identity_key_file=/etc/ember/identity.key
 - **Identity key**: a file with 32 to 1,024 bytes of secret text, such as the output of `openssl rand -hex 32`.
   Principals, client addresses and actors then become `HMAC-SHA256(key, "user:" + value)` (`address:`, `actor:`),
   and headers with a client address are redacted. Ember never receives the key: only you can tell which user a value
-  stands for, with `printf %s user:42 | openssl dgst -sha256 -hmac "$KEY"`. A new key makes every identity new.
+  stands for, with `printf %s user:42 | openssl dgst -sha256 -hmac "$KEY"`. The hashes of [who may do what](#who-may-do-what)
+  are then made with this key too. A new key makes every identity new.
 - **Invalid settings** or an unreadable key file stop delivery, never your service. The reason is in PHP's error log.
 
 With the native library, set them in `php.ini` or `Ember\Config`, and update the library with the SDK: one older
@@ -326,11 +327,13 @@ they are read and thrown away; the sealed event does not have them either. Value
 no column name there, and does go to the agent on this host. So does a short text or amount that you write in the SQL itself.
 
 **What leaves the host**: names of tables and columns, how many records, the form of a value (such as a number, a word or a
-UUID), which columns match which columns of the person, and keyed hashes of record IDs, of short words such as `draft` and of
-the person's own columns.
+UUID), which columns match which columns of the person, and keyed hashes of record IDs, of single words such as `draft`, of the
+numbers -9 to 9 and of the person's own words, numbers and keys.
 
 - **Leave out a column** where you set your [redaction rules](#redact-values): `access.patients.diagnosis`, or
-  `access.who.email` for a column of the person. Ember then only sees whether there is a value.
+  `access.who.email` for a column of the person. Of a record Ember then only sees whether there is a value, of the person
+  nothing. When a statement names such a column or one with a secret name, this also holds for what it names itself, such as `diagnosis AS d`.
+  A rule cannot follow columns that a statement renames by their place, as `patients AS p (a, b)` does.
 - **Leave out tables** your framework keeps for itself, such as sessions, with `ember.framework_tables=sessions,cache` or
   `frameworkTables:`. Names must match exactly.
 - **Switch it off** with `ember.access=0` in `php.ini` or `access: false` in `Ember\Config`.
@@ -342,6 +345,9 @@ the person's own columns.
 - rows without column names, such as `PDO::FETCH_NUM`, `FETCH_COLUMN`, `FETCH_KEY_PAIR` and `bind_result()`, rows with two
   columns of the same name, unbuffered mysqli results, and `foreach` over a statement before PHP 8. The statement itself counts;
 - jobs and the command line, and any service with `ember.so`.
+
+Of a statement that joins tables, only the records of the first count. Of queries brought together with `UNION`, `EXCEPT` or
+`INTERSECT`, Ember only sees that they read, and how many rows came back.
 
 This needs an Ember runtime with access support in the agent, library or worker; an older one ignores it.
 

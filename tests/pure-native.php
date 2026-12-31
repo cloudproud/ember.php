@@ -32,6 +32,11 @@ $http = static fn(string $name, array $server, array $pairs = [], int $duration 
         'SCRIPT_NAME' => '/index.php', 'HTTP_X_REQUEST_ID' => "[$name]", 'REQUEST_TIME_FLOAT' => 1735689600.5],
         new Config(trustedProxies: '10.0.0.0/8', ja4Header: 'Client-JA4'), str_repeat('ab', 16), '', null, 2, $route, '', $status,
         $pairs, $duration);
+// A query and a body as a client can send them.
+$posted = static fn(string $name, string $type, string $body, string $query = '', int $size = 0): string => Http::submission(['REQUEST_METHOD' => 'POST',
+    'REQUEST_URI' => "/a?$query", 'REMOTE_ADDR' => '10.0.0.1', 'SCRIPT_NAME' => '/index.php', 'HTTP_X_REQUEST_ID' => "[$name]", 'CONTENT_TYPE' => $type,
+    'REQUEST_TIME_FLOAT' => 1735689600.5], new Config(captureLimit: 200000), str_repeat('ab', 16), '', null, $size, null, $body, 200);
+$fields = static fn(int $n): string => implode('&', array_map(static fn(int $i): string => "p$i=$i", range(1, $n)));
 // What no SDK call makes: pairs the client refuses, twice the same key and a duration of more than a day.
 $event = static fn(string $name, string $fields): string
     => "\x01" . Pb::bytes(1, fields(substr($http($name, []), 1))[1][0] . $fields);
@@ -78,6 +83,14 @@ $cases = [
         'ember.fingerprint.b' => '2'])],
     'more attributes than are kept' => [$span, 2, $attributes(array_combine(array_map(static fn(int $i): string => "x.$i", range(1, 130)),
         range(1, 130))), $attributes(['ember.fingerprint.a' => '1'])],
+    'control characters in names' => [$posted, 'application/json', '{"c\u0000":{"\u001b":1},"\u0085":[{"\u007f\u00a0":2}]}', 'a%00b=x%00y&%C2%85=1&c%0A=2'],
+    'and in those of a form' => [$posted, 'application/x-www-form-urlencoded', 'a%00b=1&a%01b=2&%C2%9F=3'],
+    'a full query and a body' => [$posted, 'application/json', '{"a":1,"b":[1,2]}', $fields(600), 5000],
+    'a query that nearly fills it' => [$posted, 'application/json', '{"a":1,"b":[1,2],"c":{"d":3}}', $fields(505), 5000],
+    'a full body' => [$posted, 'application/json', json_encode(array_fill(0, 32, array_fill_keys(range('a', 'z'), [1, 'x']))), 'limit=10&page=2', 5000],
+    'a full form' => [$posted, 'application/x-www-form-urlencoded', $fields(700), 'limit=10', 5000],
+    'a full query without a body' => [$posted, '', '', $fields(600), 5000],
+    'a statement for a database like MySQL' => [$span, 3, $attributes(['db.system.name' => 'tidb', 'db.query.text' => 'select "a\\" b", `x` from t where token = "hunter2" # it\'s'])],
     'a client span' => [$span, 3, $attributes(['user_agent.original' => 'curl/8.9.1', 'ember.fingerprint.a' => '1'])],
 ];
 foreach ($cases as $name => $case) {

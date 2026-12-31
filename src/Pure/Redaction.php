@@ -482,14 +482,14 @@ final class Redaction
             => $this->attribute($bytes, $scope, $kind, $secrets, static fn(): bool => self::mysql($message, $tag))]);
     }
 
-    /** Whether the attributes of $message name MariaDB's dialect. */
+    /** Whether the attributes of $message name a system that speaks MariaDB's dialect. */
     private static function mysql(string $message, int $tag): bool
     {
         foreach (Wire::fields($message, PHP_INT_MAX) as [$field, , $bytes]) {
             if ($field === $tag) {
                 $attribute = Wire::one($bytes, [1 => 2, 2 => 2]);
                 if (in_array($attribute[1] ?? '', ['db.system.name', 'db.system'], true)
-                    && in_array(Wire::one($attribute[2] ?? '', self::VALUE)[1] ?? '', ['mysql', 'mariadb'], true)) {
+                    && in_array(Wire::one($attribute[2] ?? '', self::VALUE)[1] ?? '', ['mysql', 'mariadb', 'tidb'], true)) {
                     return true;
                 }
             }

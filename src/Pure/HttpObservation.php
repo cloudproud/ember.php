@@ -94,12 +94,13 @@ final class HttpObservation
         $local = new HttpScope($this->hash);
         $global = new HttpScope($this->hash);
         [$method, $route] = $local->operation(...$operation);
+        $local->response($status, $size);
         $local->pairs('path', self::pairs('path', $path));
         $local->pairs('query', self::pairs('query', $query));
         $agents = [];
         $global->pairs('header', self::pairs('header', $header, $agents));
         $local->body($encoding, $body[5] ?? '', $body[7] ?? 0, (bool) $cut);
-        $local->response($status, $size);
+        $local->conditionalSizes($status, $size);
 
         $obs = Pb::uint(1, 2) . Pb::str(2, $this->hash->id)
             . $this->identity(3, '#event_id', $e[1] ?? '') . Pb::uint(4, $e[2] ?? 0)

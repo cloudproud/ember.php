@@ -21,6 +21,8 @@ final class HttpScope
     private string $containers = '';
     private int $fieldCount = 0;
     private int $containerCount = 0;
+    /** Places for the format and the size of the body: however many fields there are, how large it is stays known. */
+    private int $reserved = 0;
     /** @var array<int,array{string,float}> Numeric query candidates for conditional response size. */
     private array $query = [];
 
@@ -47,15 +49,13 @@ final class HttpScope
             throw new UnexpectedValueException('Invalid HTTP operation');
         }
         for ($i = 0; $i < count($parts); $i += 2) {
-            $word = $parts[$i];
-            $parts[$i] = HttpText::name($word);
-            if ($parts[$i] !== $word) {
-                $this->field('operation.' . intdiv($i, 2), $word);
+            $placeholder = HttpText::placeholder($parts[$i]);
+            if ($placeholder !== null) {
+                $this->field('operation.' . intdiv($i, 2), $parts[$i]);
+                $parts[$i] = $placeholder;
             }
         }
-        // A path a client chose can hold a zero byte, which no database stores.
-        $result = preg_replace('/\p{Cc}/u', "\u{fffd}", implode('', $parts))
-            ?? throw new UnexpectedValueException('Invalid HTTP operation');
+        $result = HttpText::printable(implode('', $parts));
         if (strlen($result) > 1024) {
             throw new UnexpectedValueException('Oversize HTTP operation');
         }
@@ -74,7 +74,7 @@ final class HttpScope
         foreach ($pairs as $key => $value) {
             $key = HttpText::name($key);
             self::countKey($counts, $key);
-            if ($this->fieldCount === self::MAX_ITEMS) {
+            if ($this->full()) {
                 continue;
             }
             $secret = Otlp::secret($key);
@@ -94,16 +94,23 @@ final class HttpScope
         $this->container($name, $counts);
     }
 
+    /** The service's own part, read before those of the client: what a client sends takes no place from it. */
     public function response(string $status, string $size): void
     {
+        $this->reserved = 2;
         $this->field('response.status', $status, service: true);
         $this->field('response.size', $size, service: true);
         $this->container('response', ['status' => 1, 'size' => 1]);
+    }
+
+    /** The size of a successful response by the numbers in the query, once all parts are read. */
+    public function conditionalSizes(string $status, string $size): void
+    {
         if ((int) $status < 200 || (int) $status >= 300 || ($number = HttpText::decimal($size)) === null) {
             return;
         }
         foreach ($this->query as [$key, $x]) {
-            if ($this->fieldCount === self::MAX_ITEMS) {
+            if ($this->full()) {
                 break;
             }
             // detect::context::magnitude: sign times the unbiased binary exponent plus one, at least one.
@@ -115,9 +122,6 @@ final class HttpScope
 
     public function body(int $encoding, string $data, int $size, bool $truncated): void
     {
-        if ($this->fieldCount === self::MAX_ITEMS && $encoding !== 3) {
-            return; // Only a form still contributes a container when its root field would not fit.
-        }
         $size = max($size, strlen($data));
         if ($data === '') {
             $format = $size > 0 ? 'unreadable' : 'none';
@@ -129,6 +133,7 @@ final class HttpScope
         } else {
             $format = $encoding === 4 ? 'multipart' : 'opaque';
         }
+        $this->reserved = 0;
         $this->field('body#format', $format, raw: true);
         $this->field('body#size', $size, raw: true);
     }
@@ -193,6 +198,9 @@ final class HttpScope
         if ($prefixed && is_string($value)) {
             $value = substr($value, 1);
         }
+        if ($this->full()) {
+            return;
+        }
         $this->field($key, $value, $secret);
         if ($depth >= 12) {
             return;
@@ -201,7 +209,7 @@ final class HttpScope
             $this->field($key . '#len', count($value));
             $element = $key . '[]';
             foreach ($value as $i => $item) {
-                if ($i >= 32 || $this->fieldCount === self::MAX_ITEMS) {
+                if ($i >= 32 || $this->full()) {
                     break;
                 }
                 $this->jsonValue($element, $item, $depth + 1, $secret, $prefixed);
@@ -212,7 +220,7 @@ final class HttpScope
             $counts = [];
             foreach ($children as $name => $item) {
                 $name = HttpText::name($prefixed ? substr($name, 1) : (string) $name);
-                if ($this->fieldCount < self::MAX_ITEMS) {
+                if (!$this->full()) {
                     $this->jsonValue("$key.$name", $item, $depth + 1, $secret || Otlp::secret($name), $prefixed);
                 }
                 self::countKey($counts, $name);
@@ -244,9 +252,15 @@ final class HttpScope
         $this->checkSize();
     }
 
+    /** Whether another field finds no place. */
+    private function full(): bool
+    {
+        return $this->fieldCount + $this->reserved >= self::MAX_ITEMS;
+    }
+
     private function field(string $key, mixed $value, bool $secret = false, bool $service = false, bool $raw = false): void
     {
-        if ($this->fieldCount === self::MAX_ITEMS) {
+        if ($this->full()) {
             return;
         }
         ++$this->fieldCount;

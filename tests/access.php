@@ -678,11 +678,11 @@ check(!isset($event[23]) && strpos($event[9][3], 'bbbb') !== false, 'Access did 
 
 // A whole request of PHP's own server, whose response is not touched.
 $server = new Server($agent);
-check($server->run('$pdo = new PDO("sqlite::memory:"); Ember\Client::current()->watch($pdo); ember_set_principal("3"); ember_set_person(["id" => 3]);
+check($server->run('$pdo = new PDO("sqlite::memory:"); Ember\Client::current()->watch($pdo); ember_set_principal("wp:user:3"); ember_set_person(["id" => 3]);
     foreach ($pdo->query("select 5 as id") as $row) { echo $row["id"]; }') === '200', 'The request failed');
 $event = fields($agent->capture()['events'][0]);
 $access = access($event[23][0]);
-check($event[11][0] === '3' && $access['who'] === ['id' => '3'] && $access['statements'][0]['text'] === 'select 5 as id',
+check($event[11][0] === 'wp:user:3' && $access['who'] === ['id' => '3'] && $access['statements'][0]['text'] === 'select 5 as id',
     'The web server lost the principal, person or statement');
 $server = null;
 echo 'Verified access on PHP ', PHP_VERSION, "\n";

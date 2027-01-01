@@ -150,10 +150,11 @@ final class Access
     private array $tables = [];
     /** @var list<array> what the outermost list selects, or a change returns */
     private array $items = [];
+    /** @var ?array<true> the names behind its `ORDER BY`, once they were asked for */
+    private ?array $sorted = null;
 
-    /** @var array<bool> what {@see self::sensitive()} and {@see self::redacted()} said during this request */
+    /** @var array<bool> what {@see self::sensitive()} said during this request */
     private array $sensitive = [];
-    private array $redacted = [];
     /** What stands before each thing that the person met: their `id`. '' without one that names. */
     private string $me = '';
     /** @var array<int> {@see self::met()} of this request */
@@ -165,14 +166,14 @@ final class Access
 
     // Values
 
-    private static function utf8(string $text): string
+    private static function utf8(#[\SensitiveParameter] string $text): string
     {
         // Rust refuses the whole event too.
         return preg_match('//u', $text) ? $text : throw new UnexpectedValueException('Invalid text in access');
     }
 
     /** @return ?array{int,string} */
-    private static function cell(string $cell): ?array
+    private static function cell(#[\SensitiveParameter] string $cell): ?array
     {
         // As the SDK sends nearly all: one short text.
         $n = strlen($cell) - 2;
@@ -196,7 +197,7 @@ final class Access
     }
 
     /** @return array{int,string} */
-    private static function seen(string $s): array
+    private static function seen(#[\SensitiveParameter] string $s): array
     {
         $form = self::form($s);
         return match ($form) {
@@ -237,7 +238,7 @@ final class Access
     }
 
     /** What a text is, by its form. */
-    private static function form(string $s): int
+    private static function form(#[\SensitiveParameter] string $s): int
     {
         $n = strlen($s);
         return match (true) {
@@ -252,13 +253,13 @@ final class Access
         };
     }
 
-    private static function named(string $s): bool
+    private static function named(#[\SensitiveParameter] string $s): bool
     {
         return $s !== '' && strlen($s) <= self::MAX_NAME && !preg_match('/[\x00-\x1f\x7f]|\xc2[\x80-\x9f]/', $s);
     }
 
     /** The name a column is compared by, in small letters and without dots; null for one that no schema has. */
-    private static function name(string $s): ?string
+    private static function name(#[\SensitiveParameter] string $s): ?string
     {
         return self::named($s) ? strtr($s, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ.', 'abcdefghijklmnopqrstuvwxyz_') : null;
     }
@@ -283,7 +284,7 @@ final class Access
     /** Whether a rule redacts a column of a table. */
     private function redacted(string $table, string $column): bool
     {
-        return $this->redacted["$table.$column"] ??= $this->redaction->hides($table, $column);
+        return $this->redaction->hides($table, $column);
     }
 
     /** Whether a rule redacts a column of one of the statement's tables. */
@@ -398,6 +399,7 @@ final class Access
         }
         $this->several = false;
         $this->said = $this->items = [];
+        $this->sorted = null;
         foreach ($this->t as $k => [, , $is]) {
             $this->several = $this->several || $is === 'UNION' || $is === 'EXCEPT' || $is === 'INTERSECT';
             $spelled = $this->called($k);
@@ -922,14 +924,17 @@ final class Access
     /** Whether what comes back is sorted by $column. */
     private function sorts(string $column): bool
     {
-        $n = count($this->t);
-        for ($k = ($this->outside(1, $n, ['ORDER' => 1]) ?? $n) + 2; $k < $n; ++$k) {
-            $called = $this->called($k);
-            if ($called !== null && self::name($called) === $column) {
-                return true;
+        if ($this->sorted === null) {
+            $this->sorted = [];
+            $n = count($this->t);
+            for ($k = ($this->outside(1, $n, ['ORDER' => 1]) ?? $n) + 2; $k < $n; ++$k) {
+                $called = $this->called($k);
+                if ($called !== null && ($name = self::name($called)) !== null) {
+                    $this->sorted[$name] = true;
+                }
             }
         }
-        return false;
+        return isset($this->sorted[$column]);
     }
 
     /** Whether a value can end with the token at $k. */
@@ -1354,7 +1359,7 @@ final class Access
             } elseif ($placed && $at >= $n - $last) {
                 $i = $m - $n + $at;
             } else {
-                $i = isset($byName[$name]) ? max($byName[$name], $any ?? 0) : $any;
+                $i = $name !== null && isset($byName[$name]) ? max($byName[$name], $any ?? 0) : $any;
             }
             $out[] = null;
             if ($i === null || $name === null || $items[$i][0] === self::EXPRESSION) {
@@ -1852,7 +1857,7 @@ final class Access
         if ($who === null) {
             return '';
         }
-        $this->sensitive = $this->redacted = [];
+        $this->sensitive = [];
         $who = $this->person($who);
         // Of nobody nothing counts, so then no statement is read.
         if (self::nobody($who)) {
@@ -1898,7 +1903,7 @@ final class Access
     }
 
     /** The first 8 bytes of a value's keyed hash. */
-    private function short(string $domain, string $value): int
+    private function short(string $domain, #[\SensitiveParameter] string $value): int
     {
         return unpack('J', hex2bin(substr($this->hash->value($domain, $this->redaction->told($value)), 0, 16)))[1];
     }

@@ -137,7 +137,13 @@ final class Access
     public function statement(string $sql, bool $mysql, array $bound, int $count): ?int
     {
         $at = \count($this->statements);
-        if ($this->closed || ($this->partial && $at >= self::STATEMENTS) || !\preg_match(self::RECORDS, $sql, $deed)) {
+        if ($this->closed || ($this->partial && $at >= self::STATEMENTS)) {
+            return null;
+        }
+        $counts = \preg_match(self::RECORDS, $sql, $deed);
+        if (!$counts) {
+            // It can also be too long to tell.
+            $this->partial = $this->partial || $counts === false;
             return null;
         }
         $write = isset($deed[1]);

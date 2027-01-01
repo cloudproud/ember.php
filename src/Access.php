@@ -332,14 +332,23 @@ final class Access
         $this->close();
         $columns = $cells = '';
         $known = false;
+        $hasId = false;
         foreach ($person ?? [] as $name => $value) {
             if (!\is_string($name) || ($value !== null && !\is_scalar($value)) || self::secret($name)) {
                 continue;
             }
             $cell = self::cell($value);
             if ($cell !== self::cell(self::SOMETHING)) {
-                $columns .= Pb::bytes(1, Pb::utf8($name));
-                $cells .= $cell;
+                $column = Pb::bytes(1, Pb::utf8($name));
+                // The producer keeps 32 traits. Relations need the person's id even on a wider row.
+                if (!$hasId && \strcasecmp($name, 'id') === 0) {
+                    $columns = $column . $columns;
+                    $cells = $cell . $cells;
+                    $hasId = true;
+                } else {
+                    $columns .= $column;
+                    $cells .= $cell;
+                }
                 // What is empty says nothing without something that is not.
                 $known = $known || ($value !== null && $value !== '');
             }

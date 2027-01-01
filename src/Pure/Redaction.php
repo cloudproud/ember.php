@@ -52,6 +52,8 @@ final class Redaction
     private array $rules = [];
     /** One of them can be about records. */
     private bool $ofAccess;
+    /** All of them in one expression, '' when that could take long. */
+    private ?string $any = null;
     private ?SensitiveParameterValue $identity;
 
     /** @param string $rules separated by commas or whitespace */
@@ -186,6 +188,24 @@ final class Redaction
             || ($parts ? str_starts_with($part . '.', $literal) : $literal === $part);
     }
 
+    /** An expression for a path that one of the rules matches, or a part of it up to a dot. */
+    private function any(): string
+    {
+        $gaps = [self::START => '', self::ANY => '.*', self::SEGMENTS => '(?:.*\.)?'];
+        $all = [];
+        foreach ($this->rules as [, $parts, $gap, $last]) {
+            if (count($parts) > 2) {
+                return '';
+            }
+            $rule = '';
+            foreach ([...$parts, [$gap, $last]] as [$before, $literal]) {
+                $rule .= $gaps[$before] . preg_quote($literal, '~');
+            }
+            $all[] = $rule;
+        }
+        return '~^(?:' . implode('|', $all) . ')(?:\.|$)~Dsi';
+    }
+
     private function reached(string $part): bool
     {
         foreach ($this->rules as $rule) {
@@ -229,6 +249,11 @@ final class Redaction
             return false;
         }
         $path = "access.$table.$column";
+        // This is asked of each name in a statement with each of its tables, and nearly never is there a rule about it.
+        $any = $this->any ??= $this->any();
+        if ($any !== '' && preg_match($any, $path) === 0) {
+            return false;
+        }
         $around = self::NONE;
         for ($end = 0; ($end = strpos($path, '.', $end)) !== false; ++$end) {
             $around = $this->judge(substr($path, 0, $end), '', $around);

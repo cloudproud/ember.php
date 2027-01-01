@@ -47,6 +47,15 @@ function observed(string $bytes): array
                 'same' => $numbers($t[8][0] ?? ''), 'cells' => $numbers($t[9][0] ?? ''),
                 'records' => array_map($hash, isset($t[10]) ? str_split($t[10][0], 8) : []),
                 'alone' => array_map(static fn(int $n): bool => $n === 1, $numbers($t[11][0] ?? '')),
+                'met' => array_values(unpack('V*', $t[12][0] ?? '')),
+                'asked' => array_map(static fn(int $n): bool => $n === 1, $numbers($t[13][0] ?? '')),
+                'missing' => array_map(static function (string $m) use ($form, $hash): array {
+                    $m = fields($m);
+                    return array_filter(['by' => $m[1][0], 'with' => array_map(static function (string $a) use ($form, $hash): array {
+                        $a = fields($a);
+                        return array_filter(['column' => $a[1][0], 'form' => $form[$a[2][0]], 'hash' => isset($a[3]) ? $hash($a[3][0]) : null]);
+                    }, $m[2] ?? []), 'since' => $m[3] ?? [], 'filled' => $m[4] ?? []]);
+                }, $t[14] ?? []),
             ], static fn($v): bool => $v && $v !== '0');
         }, $f[2] ?? []),
         'claims' => array_map(static function (string $c): array {

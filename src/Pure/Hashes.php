@@ -74,7 +74,7 @@ final class Hashes
         }
     }
 
-    public function value(string $domain, string $text): string
+    public function value(string $domain, #[\SensitiveParameter] string $text): string
     {
         [$a, $b, $c, $d] = $this->valueState;
         $input = $domain . "\0" . $text;

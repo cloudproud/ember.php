@@ -129,6 +129,14 @@ $access->person(['id' => null, 'role' => '', 'name' => 'Anna de Wit', 'password'
 $access->statement('select * from letters', false, [], 1);
 check($access->encode() === '', 'A person of whom nothing is known');
 
+$wide = [];
+for ($i = 0; $i < 50; $i++) {
+    $wide["field_$i"] = $i + 1;
+}
+$wide['ID'] = 72;
+$who = $request(static function (): void {}, null, $wide)['who'];
+check(array_key_first($who) === 'ID' && $who['ID'] === '72' && $who['field_49'] === '50', 'The id fell outside the first traits');
+
 // Statements about the framework's own tables, and those without records.
 foreach (['select * from sessions where id = ?' => false, 'SELECT * FROM "sessions" WHERE id = ?' => false,
     'update `app`.`Sessions` set x = 1' => false, 'insert into cache(k) values (1)' => false, 'delete from public.cache' => false,
@@ -670,9 +678,11 @@ check(!isset($event[23]) && strpos($event[9][3], 'bbbb') !== false, 'Access did 
 
 // A whole request of PHP's own server, whose response is not touched.
 $server = new Server($agent);
-check($server->run('$pdo = new PDO("sqlite::memory:"); Ember\Client::current()->watch($pdo); ember_set_person(["id" => 3]);
+check($server->run('$pdo = new PDO("sqlite::memory:"); Ember\Client::current()->watch($pdo); ember_set_principal("3"); ember_set_person(["id" => 3]);
     foreach ($pdo->query("select 5 as id") as $row) { echo $row["id"]; }') === '200', 'The request failed');
-$access = access(fields($agent->capture()['events'][0])[23][0]);
-check($access['who'] === ['id' => '3'] && $access['statements'][0]['text'] === 'select 5 as id', 'The web server: ' . json_encode($access));
+$event = fields($agent->capture()['events'][0]);
+$access = access($event[23][0]);
+check($event[11][0] === '3' && $access['who'] === ['id' => '3'] && $access['statements'][0]['text'] === 'select 5 as id',
+    'The web server lost the principal, person or statement');
 $server = null;
 echo 'Verified access on PHP ', PHP_VERSION, "\n";

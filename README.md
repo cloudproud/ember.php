@@ -11,7 +11,7 @@ The package is not on Packagist. You need Git and Composer, but no GitHub accoun
 
 ```sh
 composer config repositories.ember git https://github.com/cloudproud/ember.php.git
-composer require cloudproud/ember.php:0.14.0
+composer require cloudproud/ember.php:0.14.1
 ```
 
 ## Pure PHP delivery
@@ -117,7 +117,7 @@ Without an agent or extension, use `ext-ffi` only with trusted PHP code. On Linu
 native library from the same GitHub release as the Composer package:
 
 ```sh
-curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.14.0/libember_native-linux-amd64.so
+curl -fsSLO https://github.com/cloudproud/ember.php/releases/download/v0.14.1/libember_native-linux-amd64.so
 sudo install -D -m 0644 libember_native-linux-amd64.so /opt/ember/libember_native.so
 ```
 
@@ -310,12 +310,16 @@ things below your own checks: which records your code looked for, got or changed
 $pdo = new PDO('pgsql:host=db.internal;dbname=shop', $user, $password);
 Ember\Client::current()?->watch($pdo);             // once, right after connecting
 
+ember_set_principal((string) $row['id']);          // the authenticated user of the request
 ember_set_person($row);                            // the signed-in user's row, as your database returned it
 ember_claim('update-order', $allowed, 'orders');   // optional: what your own check said, about which table
 ```
 
 With `new Ember\Mysqli(...)` you need no `watch()`. For another database layer, call `$client->statement()` with each
-statement and its rows, also when it found nothing. Without `ember_set_person()` nothing is sent.
+statement and its rows, also when it found nothing. Call both identity functions after authentication. Without
+`ember_set_person()` the SDK sends no access. Without `ember_set_principal()` Ember can't learn or compare it.
+The principal goes into the encrypted evidence unless you set an [identity key](#redact-values), which replaces it
+with a keyed hash. `ember_set_person()` doesn't set or replace the principal.
 
 A role, a company or a relative that is in a table of its own needs no setup. What your code looks up there by the person's `id`,
 Ember learns as something of that person, and it counts in their later requests too.
